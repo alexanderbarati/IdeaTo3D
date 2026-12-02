@@ -1,0 +1,537 @@
+/* Idea to 3D palette UI.
+ * Talks to the Python add-in through adsk.fusionSendData (JS -> Python) and
+ * window.fusionJavaScriptHandler (Python -> JS). When opened in a normal
+ * browser (no Fusion), it runs in a demo mode with a sample part.
+ */
+(function () {
+  "use strict";
+
+  const $ = (sel) => document.querySelector(sel);
+  const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  };
+
+  const state = {
+    settings: null,
+    printers: {},
+    materials: [],
+    models: [],
+    images: [],      // {media_type, data, url}
+    report: null,
+    busy: false,
+    demo: false,
+  };
+
+  const EXAMPLES = [
+    ["Phone stand", "A desk phone stand at 65° with a slot for the charging cable."],
+    ["Cable clips", "A set of desk-edge cable clips for 3 cables of 6 mm diameter, screw-free, clamps onto a 25 mm desk."],
+    ["Hex bit tray", "A storage tray for 24 standard 1/4\" hex bits in a 6 x 4 grid with a finger scoop."],
+    ["Wall hook", "A wall hook for headphones with two countersunk holes for M4 screws."],
+    ["Plant pot", "A round plant pot 100 mm wide with a drainage hole and a saucer ring."],
+  ];
+  const REFINE_CHIPS = ["Make the walls thicker", "Add mounting holes for M3 screws", "Round all outside edges", "Make it 20% smaller", "Reduce material use"];
+
+  // ------------------------------------------------------------------ bridge
+  function call(action, data) {
+    if (state.demo) return Demo.call(action, data || {});
+    return adsk.fusionSendData(action, JSON.stringify(data || {})).then((r) => {
+      const res = r ? JSON.parse(r) : {};
+      if (res && res.ok === false && res.error) throw new Error(res.error);
+      return res;
+    });
+  }
+
+  window.fusionJavaScriptHandler = {
+    handle: function (action, data) {
+      try {
+        onMessage(action, data ? JSON.parse(data) : {});
+      } catch (e) {
+        console.log("palette error", e);
+      }
+      return "OK";
+    },
+  };
+
+  function onMessage(action, data) {
+    if (action === "status") return setStatus(data);
+    if (action === "result") return showResult(data);
+    if (action === "error") return toast(data.message || "Something went wrong.", "error");
+    if (action === "deps") return showDeps(data);
+  }
+
+  // ------------------------------------------------------------------- tabs
+  function showTab(name) {
+    $$(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
+    $$(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + name));
+  }
+  $$(".tab").forEach((t) => t.addEventListener("click", () => showTab(t.dataset.tab)));
+  $("#profileLine").addEventListener("click", () => {
+    showTab("settings");
+    $("#printCard").scrollIntoView({ behavior: "smooth" });
+  });
+
+  // ------------------------------------------------------------------ toast
+  let toastTimer;
+  function toast(msg, kind) {
+    const t = $("#toast");
+    t.textContent = msg;
+    t.className = "toast " + (kind || "");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.add("hidden"), kind === "error" ? 7000 : 3500);
+  }
+
+  // ----------------------------------------------------------------- design
+  EXAMPLES.forEach(([label, text]) => {
+    const c = el("button", "chip", label);
+    c.addEventListener("click", () => { $("#prompt").value = text; $("#prompt").focus(); });
+    $("#examples").appendChild(c);
+  });
+  REFINE_CHIPS.forEach((label) => {
+    const c = el("button", "chip", label);
+    c.addEventListener("click", () => { $("#refine").value = label; $("#refine").focus(); });
+    $("#refineChips").appendChild(c);
+  });
+
+  function downscale(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = reject;
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = reject;
+        img.onload = () => {
+          const max = 1568;
+          const s = Math.min(1, max / Math.max(img.width, img.height));
+          const c = document.createElement("canvas");
+          c.width = Math.round(img.width * s);
+          c.height = Math.round(img.height * s);
+          c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+          const url = c.toDataURL("image/jpeg", 0.88);
+          resolve({ media_type: "image/jpeg", data: url.split(",")[1], url });
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function addFiles(files) {
+    for (const f of Array.from(files)) {
+      if (!f.type.startsWith("image/")) continue;
+      if (state.images.length >= 4) { toast("Up to 4 images.", "error"); break; }
+      try { state.images.push(await downscale(f)); } catch (e) { toast("Could not read " + f.name, "error"); }
+    }
+    renderThumbs();
+  }
+
+  function renderThumbs() {
+    const box = $("#thumbs");
+    box.innerHTML = "";
+    state.images.forEach((img, i) => {
+      const t = el("div", "thumb");
+      const im = el("img");
+      im.src = img.url;
+      const x = el("button", "", "✕");
+      x.title = "Remove";
+      x.addEventListener("click", (e) => { e.preventDefault(); state.images.splice(i, 1); renderThumbs(); });
+      t.append(im, x);
+      box.appendChild(t);
+    });
+  }
+
+  const drop = $("#drop");
+  $("#fileInput").addEventListener("change", (e) => { addFiles(e.target.files); e.target.value = ""; });
+  ["dragenter", "dragover"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); }));
+  ["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
+  drop.addEventListener("drop", (e) => addFiles(e.dataTransfer.files));
+  document.addEventListener("paste", (e) => {
+    const files = Array.from(e.clipboardData ? e.clipboardData.files : []);
+    if (files.length) addFiles(files);
+  });
+
+  function showReference(ref) {
+    $("#refEmpty").classList.toggle("hidden", !!ref);
+    $("#refCard").classList.toggle("hidden", !ref);
+    if (!ref) return;
+    $("#refName").textContent = ref.name || "Reference";
+    $("#refSummary").textContent = ref.summary || "";
+    $("#refThumb").src = ref.thumb || "";
+    $("#refThumb").classList.toggle("hidden", !ref.thumb);
+  }
+  $("#refSelect").addEventListener("click", () => call("reference_selection").then((r) => showReference(r.reference)).catch((e) => toast(e.message, "error")));
+  $("#refImport").addEventListener("click", () => call("reference_import").then((r) => showReference(r.reference)).catch((e) => toast(e.message, "error")));
+  $("#refClear").addEventListener("click", () => call("reference_clear").then(() => showReference(null)));
+
+  function generate(mode) {
+    if (state.busy) return;
+    const prompt = mode === "refine" ? $("#refine").value.trim() : $("#prompt").value.trim();
+    if (mode === "new" && !prompt && !state.images.length && !$("#refCard").offsetParent) {
+      toast("Describe the part or add a photo first.", "error");
+      return;
+    }
+    if (mode === "refine" && !prompt) { toast("Describe the change first.", "error"); return; }
+    const payload = { mode, prompt };
+    if (mode === "new") payload.images = state.images.map(({ media_type, data }) => ({ media_type, data }));
+    showTab("design");
+    setStatus({ busy: true, stage: "sending", detail: "" });
+    call("generate", payload).catch((e) => { setStatus({ busy: false }); toast(e.message, "error"); });
+  }
+  $("#generateBtn").addEventListener("click", () => generate("new"));
+  $("#refineBtn").addEventListener("click", () => generate("refine"));
+  $("#fixBtn").addEventListener("click", () => generate("fix"));
+  $("#cancelBtn").addEventListener("click", () => call("cancel").then(() => setStatus({ busy: false })));
+  $("#prompt").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) generate("new"); });
+
+  const ORDER = ["sending", "thinking", "writing", "building", "checking"];
+  function setStatus(s) {
+    state.busy = !!s.busy;
+    $("#progress").classList.toggle("hidden", !s.busy);
+    ["#generateBtn", "#refineBtn", "#fixBtn"].forEach((id) => { $(id).disabled = !!s.busy; });
+    if (!s.busy) return;
+    const idx = Math.max(0, ORDER.indexOf(s.stage));
+    $$("#steps li").forEach((li, i) => {
+      li.classList.toggle("done", i < idx);
+      li.classList.toggle("now", i === idx);
+    });
+    $("#thought").textContent = s.stage === "thinking" && s.detail ? "“…" + s.detail.trim() + "”" : (s.stage === "writing" ? s.detail || "" : "");
+  }
+
+  // ------------------------------------------------------------------ result
+  const TYPE_ABBR = { extrude: "Ex", revolve: "Rv", fillet: "Fi", chamfer: "Ch", shell: "Sh", rectangular_pattern: "Pa", circular_pattern: "Pc", mirror: "Mi" };
+  const fmt = (n, d) => (n === undefined || n === null || isNaN(n) ? "–" : Number(n).toFixed(d === undefined ? 0 : d));
+
+  function showResult(r) {
+    state.report = r;
+    setStatus({ busy: false });
+    const plan = r.plan || {};
+    $("#partEmpty").classList.add("hidden");
+    $("#partBody").classList.remove("hidden");
+    $("#printEmpty").classList.add("hidden");
+    $("#printBody").classList.remove("hidden");
+
+    $("#partName").textContent = plan.name || "Part";
+    $("#partSummary").textContent = plan.summary || "";
+
+    const st = r.stats || {};
+    const size = st.size_mm || [];
+    const stats = [
+      [size.length ? size.map((v) => fmt(v)).join("×") : "–", "size mm"],
+      [st.volume_mm3 ? fmt(st.volume_mm3 / 1000, 1) + " cm³" : "–", "volume"],
+      [st.mass_g ? fmt(st.mass_g, 0) + " g" : "–", "≈ solid mass"],
+    ];
+    const sbox = $("#stats");
+    sbox.innerHTML = "";
+    stats.forEach(([v, k]) => { const d = el("div", "stat"); d.append(el("b", "", v), el("span", "", k)); sbox.appendChild(d); });
+
+    renderParams(r.parameters || []);
+
+    const fl = $("#features");
+    fl.innerHTML = "";
+    (r.features || []).forEach((f) => {
+      const src = (plan.features || []).find((p) => p.id === f.id) || {};
+      const li = el("li", "feature");
+      const body = el("div");
+      body.append(el("div", "fname", f.name || f.id), el("div", "fpurpose", f.status === "error" ? "⚠ " + f.message : src.purpose || ""));
+      const dot = el("span", "dot" + (f.status === "error" ? " error" : ""));
+      dot.title = f.status === "error" ? f.message : "Built";
+      li.append(el("span", "ftype", TYPE_ABBR[f.type] || "•"), body, dot);
+      fl.appendChild(li);
+    });
+    const failed = (r.features || []).filter((f) => f.status === "error").length;
+    $("#featCount").textContent = (r.features || []).length + " features" + (failed ? " · " + failed + " failed" : "");
+
+    const al = $("#assumptions");
+    al.innerHTML = "";
+    (plan.assumptions || []).forEach((a) => al.appendChild(el("li", "", a)));
+
+    renderChecks($("#checks"), r.checks || []);
+    renderChecks($("#selfReview"), plan.self_review || []);
+
+    const score = r.score === undefined ? 0 : r.score;
+    $("#scoreNum").textContent = score;
+    const fg = $("#ringFg");
+    fg.style.strokeDashoffset = String(97.4 * (1 - score / 100));
+    const color = score >= 85 ? "var(--ok)" : score >= 60 ? "var(--warn)" : "var(--fail)";
+    fg.style.stroke = color;
+    const fails = (r.checks || []).filter((c) => c.status === "fail").length;
+    const warns = (r.checks || []).filter((c) => c.status === "warn").length;
+    $("#scoreTitle").textContent = score >= 85 ? "Ready to print" : score >= 60 ? "Printable with care" : "Needs changes";
+    $("#scoreHint").textContent = fails + " failed · " + warns + " warnings" + (st.best_orientation ? " · best orientation: " + st.best_orientation : "");
+    $("#fixBtn").classList.toggle("hidden", !fails && !warns && !failed);
+
+    const ps = plan.print_settings || {};
+    const kv = $("#printSettings");
+    kv.innerHTML = "";
+    [[fmt(ps.layer_height_mm, 2) + " mm", "layer"], [fmt(ps.infill_percent) + "%", "infill"], [ps.walls || "–", "walls"], [(ps.supports || "–").replace(/_/g, " "), "supports"]]
+      .forEach(([v, k]) => { const d = el("div"); d.append(el("b", "", v), el("span", "", k)); kv.appendChild(d); });
+    $("#orientation").textContent = [plan.print_orientation, ps.notes].filter(Boolean).join(" ");
+
+    setBadge("#partBadge", failed ? failed + "!" : (r.parameters || []).length, failed ? "fail" : "");
+    setBadge("#printBadge", score, score >= 85 ? "ok" : score >= 60 ? "warn" : "fail");
+    if (r.info && r.info.model) $("#modelLabel").textContent = "Built with " + r.info.model;
+    showTab("part");
+  }
+
+  function setBadge(id, text, kind) {
+    const b = $(id);
+    b.textContent = text;
+    b.className = "badge " + (kind || "");
+  }
+
+  function renderChecks(list, checks) {
+    list.innerHTML = "";
+    const order = { fail: 0, warn: 1, pass: 2 };
+    checks.slice().sort((a, b) => order[a.status] - order[b.status]).forEach((c) => {
+      const li = el("li", "check " + c.status);
+      const icon = el("span", "st", c.status === "pass" ? "✓" : c.status === "warn" ? "!" : "✕");
+      const body = el("div");
+      body.append(el("b", "", c.rule), el("p", "", c.detail));
+      li.append(icon, body);
+      list.appendChild(li);
+    });
+    if (!checks.length) list.appendChild(el("li", "hint", "Nothing to show."));
+  }
+
+  function renderParams(rows) {
+    const box = $("#params");
+    box.innerHTML = "";
+    rows.forEach((p) => {
+      const row = el("div", "param");
+      const left = el("div");
+      left.append(el("div", "param-name", p.name), el("div", "param-comment", p.comment || ""));
+      const input = el("input");
+      input.type = "text";
+      input.value = p.expression;
+      input.title = "Current value: " + p.value;
+      input.addEventListener("input", () => input.classList.toggle("dirty", input.value !== p.expression));
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") { input.value = p.expression; input.classList.remove("dirty", "err"); }
+        if (e.key !== "Enter") return;
+        input.disabled = true;
+        call("set_param", { name: p.name, expression: input.value })
+          .then(() => { input.classList.remove("dirty", "err"); toast(p.name + " updated", "success"); })
+          .catch((err) => { input.classList.add("err"); toast(err.message, "error"); })
+          .finally(() => { input.disabled = false; });
+      });
+      row.append(left, input);
+      box.appendChild(row);
+    });
+    if (!rows.length) box.appendChild(el("div", "hint", "No parameters."));
+  }
+
+  $$("[data-export]").forEach((b) => b.addEventListener("click", () => {
+    call("export", { format: b.dataset.export })
+      .then((r) => { if (r.path) toast("Saved " + r.path, "success"); })
+      .catch((e) => toast(e.message, "error"));
+  }));
+
+  // ---------------------------------------------------------------- settings
+  function fillSelect(sel, items, value) {
+    sel.innerHTML = "";
+    items.forEach(([v, label]) => {
+      const o = el("option", "", label);
+      o.value = v;
+      sel.appendChild(o);
+    });
+    if (value !== undefined) sel.value = value;
+  }
+
+  function applySettings(s) {
+    state.settings = s;
+    const p = s.profile || {};
+    fillSelect($("#model"), state.models, s.model);
+    $("#effort").value = s.effort || "high";
+    fillSelect($("#printer"), Object.entries(state.printers).map(([k, v]) => [k, v.label + " · " + v.volume.join("×")]), p.printer);
+    fillSelect($("#material"), state.materials.map((m) => [m, m]), p.material);
+    $("#nozzle").value = p.nozzle;
+    $("#layer").value = p.layer_height;
+    $("#overhang").value = p.max_overhang_deg;
+    $$("#process button").forEach((b) => b.classList.toggle("on", b.dataset.value === (p.process || "FDM")));
+    $("#replacePrev").checked = !!s.replace_previous;
+    $("#autoFix").checked = !!s.auto_fix;
+    const pill = $("#keyPill");
+    pill.textContent = s.has_key ? "API key " + s.key_hint : "No API key";
+    pill.className = "pill " + (s.has_key ? "ok" : "bad");
+    $("#keyHint").textContent = s.key_from_env ? "Using ANTHROPIC_API_KEY from the environment." :
+      s.has_key ? "Saved key " + s.key_hint + ". Paste a new one to replace it." : "Get a key at console.anthropic.com. Stored in ~/.idea_to_3d/settings.json.";
+    const printer = state.printers[p.printer];
+    $("#profileText").textContent = [p.process === "SLA" ? "Resin" : p.material, p.process === "SLA" ? "" : p.nozzle + " mm nozzle", printer ? printer.label : ""].filter(Boolean).join(" · ");
+  }
+
+  function save(partial) {
+    return call("save_settings", partial).then((r) => { if (r.settings) applySettings(r.settings); }).catch((e) => toast(e.message, "error"));
+  }
+
+  function profilePatch() {
+    return {
+      profile: {
+        process: ($$("#process button").find((b) => b.classList.contains("on")) || {}).dataset.value || "FDM",
+        printer: $("#printer").value,
+        build_volume: (state.printers[$("#printer").value] || {}).volume,
+        material: $("#material").value,
+        nozzle: parseFloat($("#nozzle").value) || 0.4,
+        layer_height: parseFloat($("#layer").value) || 0.2,
+        max_overhang_deg: parseFloat($("#overhang").value) || 45,
+      },
+    };
+  }
+
+  $("#saveKey").addEventListener("click", () => {
+    const key = $("#apiKey").value.trim();
+    if (!key) return toast("Paste your API key first.", "error");
+    save({ api_key: key }).then(() => { $("#apiKey").value = ""; toast("API key saved.", "success"); });
+  });
+  $("#model").addEventListener("change", () => save({ model: $("#model").value }));
+  $("#effort").addEventListener("change", () => save({ effort: $("#effort").value }));
+  $("#replacePrev").addEventListener("change", () => save({ replace_previous: $("#replacePrev").checked }));
+  $("#autoFix").addEventListener("change", () => save({ auto_fix: $("#autoFix").checked }));
+  ["#printer", "#material", "#nozzle", "#layer", "#overhang"].forEach((id) => $(id).addEventListener("change", () => save(profilePatch())));
+  $$("#process button").forEach((b) => b.addEventListener("click", () => {
+    $$("#process button").forEach((x) => x.classList.toggle("on", x === b));
+    if (b.dataset.value === "SLA") { $("#material").value = "Resin"; $("#printer").value = "resin_mid"; }
+    save(profilePatch());
+  }));
+
+  function showDeps(d) {
+    const text = $("#sdkText");
+    $("#installBtn").disabled = !!d.busy;
+    if (d.busy) { text.innerHTML = ""; text.append(el("span", "", d.message || "Installing…")); return; }
+    if (d.message) toast(d.message, d.ok ? "success" : "error");
+    setSdk(d.sdk);
+  }
+  function setSdk(ok) {
+    const text = $("#sdkText");
+    text.innerHTML = "";
+    text.append(el("span", ok ? "ok" : "bad", ok ? "● Anthropic SDK installed" : "● Anthropic SDK missing"));
+    $("#installBtn").textContent = ok ? "Update SDK" : "Install dependencies";
+  }
+  $("#installBtn").addEventListener("click", () => call("install_deps").catch((e) => toast(e.message, "error")));
+
+  // -------------------------------------------------------------------- init
+  function init(res) {
+    state.printers = res.printers || {};
+    state.materials = res.materials || [];
+    state.models = res.models || [];
+    applySettings(res.settings || {});
+    setSdk(res.sdk);
+    if (res.reference) showReference(res.reference);
+    if (res.report) showResult(res.report);
+    if (!res.settings || !res.settings.has_key) showTab("settings");
+    if (!res.sdk) showTab("settings");
+    if (res.settings && res.settings.has_key && res.sdk && !res.report) showTab("design");
+  }
+
+  function boot(tries) {
+    if (window.adsk && typeof adsk.fusionSendData === "function") {
+      call("ready").then(init).catch((e) => toast(e.message, "error"));
+    } else if (tries > 0) {
+      setTimeout(() => boot(tries - 1), 100);
+    } else {
+      state.demo = true;
+      Demo.init().then(init);
+    }
+  }
+  boot(20);
+
+  // ------------------------------------------------------------- demo mode
+  const Demo = {
+    plan: null,
+    settings: {
+      model: "claude-opus-5-5", effort: "high", replace_previous: true, auto_fix: false,
+      has_key: true, key_hint: "…demo", key_from_env: false,
+      profile: { process: "FDM", printer: "bambu_x1", material: "PLA", nozzle: 0.4, layer_height: 0.2, max_overhang_deg: 45 },
+    },
+    init() {
+      $("#modelLabel").textContent = "Demo mode · open in Fusion to build parts";
+      return Promise.resolve({
+        settings: this.settings, sdk: true, reference: null, report: null,
+        printers: {
+          bambu_x1: { label: "Bambu Lab X1 / P1 / A1", volume: [256, 256, 256] },
+          prusa_mk4: { label: "Prusa MK4", volume: [250, 210, 220] },
+          ender3: { label: "Creality Ender 3", volume: [220, 220, 250] },
+          resin_mid: { label: "Resin (Saturn class)", volume: [218, 123, 260] },
+        },
+        materials: ["PLA", "PETG", "ABS", "ASA", "TPU", "Nylon", "Resin"],
+        models: [["claude-opus-5-5", "Opus 5.5 · best"], ["claude-sonnet-5-5", "Sonnet 5.5 · faster"]],
+      });
+    },
+    call(action, data) {
+      if (action === "save_settings") {
+        Object.assign(this.settings, data);
+        if (data.profile) this.settings.profile = Object.assign({}, this.settings.profile, data.profile);
+        return Promise.resolve({ settings: this.settings });
+      }
+      if (action === "generate") {
+        const steps = ["thinking", "thinking", "writing", "building", "checking"];
+        const thoughts = ["Choosing a 65° lean so the back rest overhang stays under 45°", "Adding a cable slot through the lip"];
+        steps.forEach((s, i) => setTimeout(() => setStatus({ busy: true, stage: s, detail: s === "thinking" ? thoughts[i % 2] : s === "writing" ? (i * 900) + " characters of plan" : "" }), 500 * (i + 1)));
+        setTimeout(() => showResult(DEMO_REPORT), 3200);
+        return Promise.resolve({ ok: true });
+      }
+      if (action === "set_param") return Promise.resolve({ ok: true });
+      if (action === "cancel") return Promise.resolve({ ok: true });
+      if (action.startsWith("reference")) return Promise.reject(new Error("Open the palette inside Fusion to use reference models."));
+      if (action === "export") return Promise.reject(new Error("Export works inside Fusion."));
+      if (action === "install_deps") return Promise.resolve({ ok: true });
+      return Promise.resolve({});
+    },
+  };
+
+  const DEMO_REPORT = {
+    plan: {
+      name: "Phone Stand",
+      summary: "A desk stand that holds a phone at 65° in portrait or landscape. A cable slot lets it charge while standing.",
+      assumptions: ["Phone up to 12 mm thick including case", "USB-C plug body 12 × 7 mm"],
+      features: [
+        { id: "base", purpose: "Wide, flat, stable footprint on the bed." },
+        { id: "back", purpose: "Leaning support for the phone." },
+        { id: "lip", purpose: "Stops the phone from sliding off." },
+        { id: "cable_slot", purpose: "Lets a USB-C cable pass under the phone." },
+        { id: "round_top", purpose: "Comfortable hand-contact edges." },
+        { id: "foot", purpose: "Compensates elephant foot on the first layer." },
+      ],
+      print_orientation: "Base flat on the bed; the back rest leans less than 45° so it prints without supports.",
+      print_settings: { layer_height_mm: 0.2, infill_percent: 20, walls: 3, supports: "none", notes: "Use a brim if bed adhesion is weak." },
+      self_review: [
+        { rule: "Overhangs", status: "pass", detail: "Back rest leans about 20° from vertical." },
+        { rule: "Wall thickness", status: "pass", detail: "All walls are 4 mm or more." },
+        { rule: "Flat base", status: "pass", detail: "Base sits on Z = 0 with a 0.6 mm chamfer." },
+      ],
+    },
+    features: [
+      { id: "base", name: "Base plate", type: "extrude", status: "ok" },
+      { id: "back", name: "Back rest", type: "extrude", status: "ok" },
+      { id: "lip", name: "Front lip", type: "extrude", status: "ok" },
+      { id: "cable_slot", name: "Cable slot", type: "extrude", status: "ok" },
+      { id: "round_top", name: "Soft top edges", type: "fillet", status: "ok" },
+      { id: "foot", name: "Bottom chamfer", type: "chamfer", status: "ok" },
+    ],
+    checks: [
+      { rule: "Timeline", status: "pass", detail: "All 6 features built and are editable in the timeline." },
+      { rule: "Build volume", status: "pass", detail: "Part is 80.0 × 90.0 × 95.0 mm; printer fits 256 × 256 × 256 mm." },
+      { rule: "Overhangs", status: "pass", detail: "No surface steeper than 45° from vertical." },
+      { rule: "Bed contact", status: "pass", detail: "7012 mm² flat contact with the bed." },
+      { rule: "Orientation", status: "pass", detail: "The modeled orientation is the best of the six flat orientations." },
+      { rule: "Small holes", status: "warn", detail: "Cable slot corners are sharp; a 1 mm fillet would reduce stress." },
+      { rule: "Parameter math", status: "pass", detail: "All 12 parameters evaluate." },
+    ],
+    score: 92,
+    stats: { size_mm: [80, 90, 95], volume_mm3: 61200, mass_g: 76, best_orientation: "as modeled" },
+    parameters: [
+      { name: "base_w", expression: "80 mm", value: "80.00 mm", comment: "Width of the stand" },
+      { name: "base_d", expression: "90 mm", value: "90.00 mm", comment: "Depth of the base" },
+      { name: "base_t", expression: "6 mm", value: "6.00 mm", comment: "Base plate thickness" },
+      { name: "wall", expression: "4 mm", value: "4.00 mm", comment: "Wall thickness of back and lip" },
+      { name: "back_h", expression: "95 mm", value: "95.00 mm", comment: "Height of the back rest" },
+      { name: "phone_t", expression: "12 mm", value: "12.00 mm", comment: "Phone thickness incl. case" },
+      { name: "clearance", expression: "0.2 mm", value: "0.20 mm", comment: "PLA fit clearance per side" },
+      { name: "slot_w", expression: "14 mm", value: "14.00 mm", comment: "Cable slot width" },
+      { name: "edge_r", expression: "3 mm", value: "3.00 mm", comment: "Hand-contact fillet radius" },
+    ],
+    info: { model: "claude-opus-5-5" },
+  };
+})();

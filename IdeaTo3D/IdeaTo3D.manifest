@@ -1,0 +1,13 @@
+{
+  "autodeskProduct": "Fusion360",
+  "type": "addin",
+  "id": "4f0c2a5e-8d3b-4f7a-9a61-3c2e7b9d1e42",
+  "author": "alexanderbarati",
+  "description": {
+    "": "Idea to 3D: describe a product, add photos or a reference model, and AI builds a parametric, print-ready part in your timeline."
+  },
+  "version": "0.1.0",
+  "runOnStartup": true,
+  "supportedOS": "windows|mac",
+  "editEnabled": true
+}

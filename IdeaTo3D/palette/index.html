@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Idea to 3D</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M16 3 27 9.5 16 16 5 9.5Z" fill="var(--accent-2)"/>
+        <path d="M5 9.5 16 16v13L5 22.5Z" fill="var(--accent)"/>
+        <path d="M27 9.5 16 16v13l11-6.5Z" fill="var(--accent-3)"/>
+      </svg>
+      <div>
+        <div class="brand-name">Idea to 3D</div>
+        <div class="brand-sub" id="modelLabel">AI part designer</div>
+      </div>
+    </div>
+    <div class="top-right">
+      <span class="pill" id="keyPill" title="API key status">No API key</span>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="design" role="tab">Design</button>
+    <button class="tab" data-tab="part" role="tab">Part <span class="badge hidden" id="partBadge"></span></button>
+    <button class="tab" data-tab="print" role="tab">Print <span class="badge hidden" id="printBadge"></span></button>
+    <button class="tab" data-tab="settings" role="tab" aria-label="Settings">
+      <svg viewBox="0 0 24 24" class="ico"><path d="M12 15.5A3.5 3.5 0 1 0 12 8.5a3.5 3.5 0 0 0 0 7Zm7.4-2.5a7.6 7.6 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.4 7.4 0 0 0-1.7-1L14.9 3h-3.8l-.4 2.5a7.4 7.4 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7.4 7.4 0 0 0 1.7 1l.4 2.5h3.8l.4-2.5a7.4 7.4 0 0 0 1.7-1l2.4 1 2-3.4Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+    </button>
+  </nav>
+
+  <main>
+    <!-- ============================== DESIGN ============================== -->
+    <section class="view active" id="view-design">
+      <div class="card">
+        <label class="label" for="prompt">Describe the part</label>
+        <textarea id="prompt" rows="5" placeholder="A wall-mounted holder for two 18650 batteries with screw holes for M4 screws and a rounded front lip…"></textarea>
+        <div class="chips" id="examples"></div>
+      </div>
+
+      <div class="card">
+        <div class="row-between">
+          <span class="label">Photos or sketches</span>
+          <span class="hint">optional · up to 4</span>
+        </div>
+        <label class="drop" id="drop">
+          <input type="file" id="fileInput" accept="image/*" multiple hidden>
+          <svg viewBox="0 0 24 24" class="ico big"><path d="M4 16.5V19a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2.5M12 4v11m0-11-4 4m4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>Drop images here or <u>browse</u></span>
+        </label>
+        <div class="thumbs" id="thumbs"></div>
+      </div>
+
+      <div class="card">
+        <div class="row-between">
+          <span class="label">Reference model</span>
+          <span class="hint">optional</span>
+        </div>
+        <div id="refEmpty" class="btn-row">
+          <button class="btn ghost" id="refSelect">Use selection</button>
+          <button class="btn ghost" id="refImport">Import file…</button>
+        </div>
+        <div id="refCard" class="ref hidden">
+          <img id="refThumb" alt="">
+          <div class="ref-body">
+            <div class="ref-name" id="refName"></div>
+            <div class="ref-summary" id="refSummary"></div>
+          </div>
+          <button class="icon-btn" id="refClear" title="Remove reference">✕</button>
+        </div>
+      </div>
+
+      <button class="profile-line" id="profileLine" title="Change printer and material">
+        <svg viewBox="0 0 24 24" class="ico"><path d="M6 9V3h12v6M6 18H4a1 1 0 0 1-1-1v-6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v6a1 1 0 0 1-1 1h-2M7 14h10v7H7Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+        <span id="profileText">PLA · 0.4 mm nozzle</span>
+        <span class="chev">›</span>
+      </button>
+
+      <button class="btn primary big" id="generateBtn">
+        <svg viewBox="0 0 24 24" class="ico"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8Zm6 11 .9 2.1 2.1.9-2.1.9L18 20l-.9-2.1L15 17l2.1-.9Z" fill="currentColor"/></svg>
+        Generate part
+      </button>
+
+      <div class="card progress hidden" id="progress">
+        <ol class="steps" id="steps">
+          <li data-step="sending">Sending request</li>
+          <li data-step="thinking">Designing</li>
+          <li data-step="writing">Writing feature plan</li>
+          <li data-step="building">Building Fusion timeline</li>
+          <li data-step="checking">Checking printability</li>
+        </ol>
+        <div class="thought" id="thought"></div>
+        <button class="btn ghost small" id="cancelBtn">Cancel</button>
+      </div>
+    </section>
+
+    <!-- =============================== PART =============================== -->
+    <section class="view" id="view-part">
+      <div class="empty" id="partEmpty">
+        <div class="empty-art">◇</div>
+        <p>No part yet. Describe one in <b>Design</b>.</p>
+      </div>
+      <div id="partBody" class="hidden">
+        <div class="card hero">
+          <div class="hero-text">
+            <h2 id="partName"></h2>
+            <p id="partSummary"></p>
+          </div>
+          <div class="stats" id="stats"></div>
+        </div>
+
+        <div class="card">
+          <div class="row-between">
+            <span class="label">Parameters</span>
+            <span class="hint">edit · Enter to apply</span>
+          </div>
+          <div class="params" id="params"></div>
+        </div>
+
+        <div class="card">
+          <div class="row-between">
+            <span class="label">Timeline</span>
+            <span class="hint" id="featCount"></span>
+          </div>
+          <ol class="features" id="features"></ol>
+        </div>
+
+        <div class="card">
+          <span class="label">Change it</span>
+          <textarea id="refine" rows="3" placeholder="Make it 10 mm taller and add a slot for a USB-C cable on the back…"></textarea>
+          <div class="chips" id="refineChips"></div>
+          <button class="btn primary" id="refineBtn">Apply change with AI</button>
+        </div>
+
+        <details class="card">
+          <summary class="label">Assumptions</summary>
+          <ul class="list" id="assumptions"></ul>
+        </details>
+      </div>
+    </section>
+
+    <!-- =============================== PRINT ============================== -->
+    <section class="view" id="view-print">
+      <div class="empty" id="printEmpty">
+        <div class="empty-art">◇</div>
+        <p>Printability checks appear after a part is built.</p>
+      </div>
+      <div id="printBody" class="hidden">
+        <div class="card score-card">
+          <div class="ring" id="ring"><svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="15.5" class="ring-bg"/><circle cx="18" cy="18" r="15.5" class="ring-fg" id="ringFg"/></svg><span id="scoreNum">–</span></div>
+          <div>
+            <div class="score-title" id="scoreTitle">Printability</div>
+            <div class="hint" id="scoreHint"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <span class="label">Checks</span>
+          <ul class="checks" id="checks"></ul>
+          <button class="btn primary" id="fixBtn">Fix issues with AI</button>
+        </div>
+
+        <div class="card">
+          <span class="label">Suggested print settings</span>
+          <div class="kv" id="printSettings"></div>
+          <p class="note" id="orientation"></p>
+        </div>
+
+        <details class="card">
+          <summary class="label">AI self-review</summary>
+          <ul class="checks" id="selfReview"></ul>
+        </details>
+
+        <div class="card">
+          <span class="label">Export</span>
+          <div class="btn-row three">
+            <button class="btn ghost" data-export="stl">STL</button>
+            <button class="btn ghost" data-export="3mf">3MF</button>
+            <button class="btn ghost" data-export="step">STEP</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================= SETTINGS ============================= -->
+    <section class="view" id="view-settings">
+      <div class="card">
+        <span class="label">Anthropic API</span>
+        <div class="field">
+          <label for="apiKey">API key</label>
+          <div class="input-group">
+            <input type="password" id="apiKey" placeholder="sk-ant-…" autocomplete="off">
+            <button class="btn ghost small" id="saveKey">Save</button>
+          </div>
+          <div class="hint" id="keyHint">Stored in ~/.idea_to_3d/settings.json, or set ANTHROPIC_API_KEY.</div>
+        </div>
+        <div class="grid2">
+          <div class="field">
+            <label for="model">Model</label>
+            <select id="model"></select>
+          </div>
+          <div class="field">
+            <label for="effort">Effort</label>
+            <select id="effort">
+              <option value="medium">Medium · faster</option>
+              <option value="high">High · recommended</option>
+              <option value="xhigh">Extra high</option>
+              <option value="max">Max · slowest</option>
+            </select>
+          </div>
+        </div>
+        <div class="sdk" id="sdkRow">
+          <span id="sdkText">Checking SDK…</span>
+          <button class="btn ghost small" id="installBtn">Install dependencies</button>
+        </div>
+      </div>
+
+      <div class="card" id="printCard">
+        <span class="label">Printer &amp; material</span>
+        <div class="seg" id="process">
+          <button data-value="FDM" class="on">FDM</button>
+          <button data-value="SLA">Resin (SLA)</button>
+        </div>
+        <div class="field">
+          <label for="printer">Printer</label>
+          <select id="printer"></select>
+        </div>
+        <div class="grid2">
+          <div class="field"><label for="material">Material</label><select id="material"></select></div>
+          <div class="field"><label for="nozzle">Nozzle (mm)</label><input type="number" id="nozzle" step="0.05" min="0.1"></div>
+          <div class="field"><label for="layer">Layer height (mm)</label><input type="number" id="layer" step="0.02" min="0.02"></div>
+          <div class="field"><label for="overhang">Max overhang (°)</label><input type="number" id="overhang" step="1" min="20" max="70"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <span class="label">Behaviour</span>
+        <label class="toggle"><input type="checkbox" id="replacePrev"><span></span>Replace the previous part when regenerating</label>
+        <label class="toggle"><input type="checkbox" id="autoFix"><span></span>Automatically ask AI to fix failed checks</label>
+      </div>
+      <p class="foot">Idea to 3D · v0.1.0</p>
+    </section>
+  </main>
+
+  <div class="toast hidden" id="toast"></div>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+IdeaTo3D/lib/
+.venv/
+.DS_Store

@@ -1,0 +1,52 @@
+{
+  "name": "Phone Stand",
+  "summary": "A desk stand that holds a phone at 65° in portrait or landscape. A cable slot lets it charge while standing.",
+  "assumptions": ["Phone up to 12 mm thick including case", "USB-C plug body 12 x 7 mm"],
+  "parameters": [
+    {"name": "base_w", "expression": "80 mm", "unit": "mm", "comment": "Width of the stand"},
+    {"name": "base_d", "expression": "90 mm", "unit": "mm", "comment": "Depth of the base"},
+    {"name": "base_t", "expression": "6 mm", "unit": "mm", "comment": "Base plate thickness"},
+    {"name": "wall", "expression": "4 mm", "unit": "mm", "comment": "Wall thickness of back and lip"},
+    {"name": "back_h", "expression": "95 mm", "unit": "mm", "comment": "Height of the back rest"},
+    {"name": "lean", "expression": "35 mm", "unit": "mm", "comment": "How far the back leans"},
+    {"name": "phone_t", "expression": "12 mm", "unit": "mm", "comment": "Phone thickness incl. case"},
+    {"name": "clearance", "expression": "0.2 mm", "unit": "mm", "comment": "PLA fit clearance per side"},
+    {"name": "lip_h", "expression": "12 mm", "unit": "mm", "comment": "Front lip height"},
+    {"name": "slot_w", "expression": "14 mm", "unit": "mm", "comment": "Cable slot width"},
+    {"name": "edge_r", "expression": "3 mm", "unit": "mm", "comment": "Hand-contact fillet radius"},
+    {"name": "foot_ch", "expression": "0.6 mm", "unit": "mm", "comment": "Elephant-foot chamfer"}
+  ],
+  "features": [
+    {"id": "base", "type": "extrude", "name": "Base plate", "purpose": "Wide, flat, stable footprint on the bed.",
+     "sketch": {"plane": "XY", "offset": "0 mm"},
+     "shapes": [{"kind": "rectangle", "cx": "0 mm", "cy": "0 mm", "width": "base_w", "height": "base_d"}],
+     "profile": "all", "distance": "base_t", "direction": "positive", "operation": "new_body", "target": ""},
+    {"id": "back", "type": "extrude", "name": "Back rest", "purpose": "Leaning support for the phone.",
+     "sketch": {"plane": "YZ", "offset": "-base_w / 2"},
+     "shapes": [{"kind": "polygon", "points": [
+        {"x": "-base_d / 2 + phone_t + 2 * clearance + wall", "y": "base_t"},
+        {"x": "-base_d / 2 + phone_t + 2 * clearance + 2 * wall + 6 mm", "y": "base_t"},
+        {"x": "-base_d / 2 + phone_t + 2 * clearance + 2 * wall + lean", "y": "back_h"},
+        {"x": "-base_d / 2 + phone_t + 2 * clearance + wall + lean", "y": "back_h"}]}],
+     "profile": "all", "distance": "base_w", "direction": "positive", "operation": "join", "target": ""},
+    {"id": "lip", "type": "extrude", "name": "Front lip", "purpose": "Stops the phone from sliding off.",
+     "sketch": {"plane": "XY", "offset": "base_t"},
+     "shapes": [{"kind": "rectangle", "cx": "0 mm", "cy": "-base_d / 2 + wall / 2", "width": "base_w", "height": "wall"}],
+     "profile": "all", "distance": "lip_h", "direction": "positive", "operation": "join", "target": ""},
+    {"id": "cable_slot", "type": "extrude", "name": "Cable slot", "purpose": "Lets a USB-C cable pass under the phone.",
+     "sketch": {"plane": "XY", "offset": "0 mm"},
+     "shapes": [{"kind": "rectangle", "cx": "0 mm", "cy": "-base_d / 2 + wall / 2", "width": "slot_w", "height": "wall * 3"}],
+     "profile": "all", "distance": "base_t + lip_h", "direction": "positive", "operation": "cut", "target": ""},
+    {"id": "round_top", "type": "fillet", "name": "Soft top edges", "purpose": "Comfortable hand-contact edges.",
+     "radius": "edge_r", "edges": {"mode": "top", "feature": ""}, "target": ""},
+    {"id": "foot", "type": "chamfer", "name": "Bottom chamfer", "purpose": "Compensates elephant foot on the first layer.",
+     "distance": "foot_ch", "edges": {"mode": "bottom", "feature": ""}, "target": ""}
+  ],
+  "print_orientation": "Base flat on the bed; the back rest leans at less than 45° so it prints without supports.",
+  "print_settings": {"layer_height_mm": 0.2, "infill_percent": 20, "walls": 3, "supports": "none", "notes": "Use a brim if the bed adhesion is weak."},
+  "self_review": [
+    {"rule": "Overhangs", "status": "pass", "detail": "Back rest leans about 20° from vertical."},
+    {"rule": "Wall thickness", "status": "pass", "detail": "All walls are 4 mm or more."},
+    {"rule": "Flat base", "status": "pass", "detail": "Base sits on Z = 0 with a 0.6 mm chamfer."}
+  ]
+}
