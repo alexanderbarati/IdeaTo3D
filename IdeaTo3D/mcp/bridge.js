@@ -49,7 +49,11 @@ function offline(msg) {
                   instructions: cache.instructions || OFFLINE });
     case "ping": return ok({});
     case "tools/list": return ok({ tools: cache.tools || [] });
-    case "tools/call": return ok({ content: [{ type: "text", text: OFFLINE }], isError: true });
+    case "tools/call":
+      if ((msg.params || {}).name === "get_design_rules" && cache.design_rules) {
+        return ok({ content: [{ type: "text", text: cache.design_rules }], isError: false });
+      }
+      return ok({ content: [{ type: "text", text: OFFLINE }], isError: true });
     case "prompts/list": return ok({ prompts: cache.prompts || [] });
     case "resources/list": return ok({ resources: [] });
     default: return { jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: OFFLINE } };

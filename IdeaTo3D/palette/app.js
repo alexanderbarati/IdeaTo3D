@@ -783,7 +783,7 @@
     init() {
       $("#modelLabel").textContent = "Demo mode · open in Fusion to build parts";
       return Promise.resolve({
-        settings: this.settings, sdk: false, reference: null, report: null, version: "0.5.0",
+        settings: this.settings, sdk: false, reference: null, report: null, version: "0.6.0",
         mcp: this.mcp,
         printers: {
           bambu_x1: { label: "Bambu Lab X1 / P1 / A1", volume: [256, 256, 256] },

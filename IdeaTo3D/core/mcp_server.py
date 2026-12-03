@@ -29,16 +29,17 @@ KNOWN_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 
 INSTRUCTIONS = (
     "You are connected to Autodesk Fusion through the Idea to 3D add-in. "
-    "To design a part: 1) call get_design_rules once to learn the feature-plan format, the "
-    "product design rules, the 3D-printing rules and the user's printer profile; "
-    "2) call build_part with a complete parametric feature plan; 3) read the printability report it "
-    "returns (checks are per part: every solid body is checked on its own) and call capture_view to look at the result; "
-    "4) do not stop at a failing report and do not ask the user to copy anything: fix every failed check yourself "
-    "right away, with set_parameters for dimension changes or build_part again for structural changes, and repeat "
-    "until every printable part passes or you have tried 3 times; 5) export_part when the user is happy. "
-    "The user can also type requests in the Fusion panel and press 'Send to Claude'. Check get_pending_requests at "
-    "the start and after finishing work; when the user asks you to listen to Fusion, loop on wait_for_request, do "
-    "each request, then call complete_request with a one-line summary. "
+    "Work in two phases. CONCEPT PHASE (no Fusion): call get_design_rules (it works even when Fusion is closed), "
+    "then design on paper: propose concepts, show each as a realistic 3D render in an artifact, take the user's "
+    "comments and revise until the user approves the final design and says to go to Fusion. Do not call any tool "
+    "that changes Fusion before that approval. FUSION PHASE: build every printable part as its own document with "
+    "create_part_document (one call per part, same project name), read its per-part printability report and fix "
+    "every failed check yourself (set_parameters + save_current_part, or create_part_document again with the same "
+    "part name to rebuild it), then call create_assembly to open a new assembly, insert all parts (and purchased "
+    "STEP parts) at their positions and join them. Check it with capture_view and check_printability. The user "
+    "should not have to do anything in Fusion. build_part is for a quick single-part build inside the open design. "
+    "The user can also send requests from the Fusion panel: check get_pending_requests, and when asked to listen, "
+    "loop on wait_for_request and call complete_request when done. "
     "Use get_reference_from_selection when the user refers to a model they selected in Fusion."
 )
 
@@ -83,6 +84,39 @@ def tool_definitions():
             "name": "build_part",
             "description": "Build a complete parametric feature plan in Fusion (user parameters + editable timeline features in a new component, replacing the previous AI part). Returns per-feature build status and a printability report with score, checks, size, volume and mass.",
             "inputSchema": obj({"plan": PLAN_SCHEMA}, ["plan"]),
+        },
+        {
+            "name": "create_part_document",
+            "description": "FUSION PHASE, only after the user approved the design. Build one printable part as its own Fusion design document (bodies in the root component, user parameters, editable timeline), run the per-part print checks, save it as '<plan name>' in folder IdeaTo3D/<project> of the active Fusion project, and export it (stl by default) to ~/Documents/IdeaTo3D/<project>. Calling it again with the same plan name and project rebuilds that same document as a new version. Use one call per part, all with the same project.",
+            "inputSchema": obj({"plan": PLAN_SCHEMA, "project": {"type": "string", "description": "Product name, shared by all its parts and the assembly."},
+                                "export": {"type": "string", "enum": ["stl", "3mf", "step", "none"]}}, ["plan", "project"]),
+        },
+        {
+            "name": "save_current_part",
+            "description": "Save the current part document as a new version after set_parameters changes.",
+            "inputSchema": obj({}, []),
+        },
+        {
+            "name": "create_assembly",
+            "description": "FUSION PHASE, after every part is saved with create_part_document. Opens a new assembly document, inserts the saved parts (as linked references) at the given positions, imports purchased parts from local STEP files, grounds the first part and rigidly joins the others where they were placed (as-built joints), then saves it in IdeaTo3D/<project>. Positions are in mm in assembly coordinates (Z up), rotations in degrees applied X, then Y, then Z. Insert a part several times by listing it again with a different label. Returns per-part print checks; purchased parts are not checked.",
+            "inputSchema": obj({
+                "name": {"type": "string"},
+                "project": {"type": "string"},
+                "parts": {"type": "array", "items": {"type": "object", "properties": {
+                    "part": {"type": "string", "description": "Plan name of a part saved with create_part_document."},
+                    "label": {"type": "string", "description": "Optional unique label when the same part is inserted more than once."},
+                    "x": {"type": "number"}, "y": {"type": "number"}, "z": {"type": "number"},
+                    "rx": {"type": "number"}, "ry": {"type": "number"}, "rz": {"type": "number"},
+                    "joint": {"type": "string", "enum": ["rigid", "none"]},
+                    "join_to": {"type": "string", "description": "Part or label to join to; default the first (grounded) part."}},
+                    "required": ["part"]}},
+                "purchased": {"type": "array", "items": {"type": "object", "properties": {
+                    "name": {"type": "string"}, "step_path": {"type": "string", "description": "Local path of a STEP file, e.g. ~/Downloads/608zz.step"},
+                    "x": {"type": "number"}, "y": {"type": "number"}, "z": {"type": "number"},
+                    "rx": {"type": "number"}, "ry": {"type": "number"}, "rz": {"type": "number"},
+                    "joint": {"type": "string", "enum": ["rigid", "none"]}, "join_to": {"type": "string"}},
+                    "required": ["name", "step_path"]}},
+                "description": {"type": "string"}}, ["name", "project", "parts"]),
         },
         {
             "name": "set_parameters",
@@ -264,10 +298,17 @@ def save_config(cfg):
         pass
 
 
-def write_tools_cache():
+def write_tools_cache(profile=None):
+    """Cache tools, prompts and the design rules so the bridges can serve them while Fusion is closed."""
     os.makedirs(CONFIG_DIR, exist_ok=True)
+    data = {"tools": tool_definitions(), "prompts": prompt_definitions(), "instructions": INSTRUCTIONS}
+    try:
+        from . import dfm
+        data["design_rules"] = design_rules_text(dfm.normalize_profile(profile))
+    except Exception:
+        pass
     with open(TOOLS_CACHE, "w", encoding="utf-8") as fh:
-        json.dump({"tools": tool_definitions(), "prompts": prompt_definitions(), "instructions": INSTRUCTIONS}, fh)
+        json.dump(data, fh)
 
 
 # ---------------------------------------------------------------- protocol

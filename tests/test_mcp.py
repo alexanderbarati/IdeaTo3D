@@ -178,3 +178,27 @@ def test_mcpb_package(tmp_path):
 def test_claude_code_command():
     cmd = mcp_server.claude_code_command({"port": 7811, "token": "abc"})
     assert "--transport http" in cmd and "127.0.0.1:7811/mcp" in cmd and "Bearer abc" in cmd
+
+
+@pytest.mark.parametrize("cmd", BRIDGES)
+def test_bridge_serves_design_rules_offline(cmd, tmp_path):
+    cfg_dir = tmp_path / ".idea_to_3d"
+    cfg_dir.mkdir()
+    (cfg_dir / "mcp.json").write_text(json.dumps({"port": 1, "token": "x"}))
+    (cfg_dir / "mcp_tools.json").write_text(json.dumps({"tools": [], "design_rules": "RULES TEXT"}))
+    out, err = run_bridge(cmd, str(tmp_path), [rpc(1, "tools/call", {"name": "get_design_rules", "arguments": {}})])
+    assert out[0]["result"] == {"content": [{"type": "text", "text": "RULES TEXT"}], "isError": False}, err
+
+
+def test_tools_cache_has_rules(tmp_path, monkeypatch):
+    monkeypatch.setattr(mcp_server, "CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(mcp_server, "TOOLS_CACHE", str(tmp_path / "t.json"))
+    mcp_server.write_tools_cache({"material": "PETG"})
+    data = json.loads((tmp_path / "t.json").read_text())
+    assert "PETG" in data["design_rules"] and data["prompts"][0]["name"] == "listen"
+    names = {t["name"] for t in data["tools"]}
+    assert {"create_part_document", "save_current_part", "create_assembly"} <= names
+
+
+def test_phase_gating_in_instructions():
+    assert "CONCEPT PHASE" in mcp_server.INSTRUCTIONS and "create_assembly" in mcp_server.INSTRUCTIONS

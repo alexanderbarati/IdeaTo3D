@@ -74,6 +74,8 @@ claude mcp add --transport http --scope user fusion http://127.0.0.1:7811/mcp --
 
 **Per-part print checks.** Every solid body is checked as its own part (build volume, overhangs, bed contact, orientation, mass), and the Print tab shows one card per part. Bodies named `REF …` (or containing "reference") are treated as reference geometry and skipped. Choose **This part**, **All bodies** (everything visible in the design) or **Selection** to check other models too.
 
+**Concept first, then Fusion (multi-part products).** Paste [docs/claude-project-instructions.md](docs/claude-project-instructions.md) into a Claude project's instructions. Claude then designs with you in chat first (three concepts as realistic 3D renders in an artifact, your feedback, a versioned design spec) and touches Fusion only after you say "go to Fusion". In Fusion it saves every printed part as its own design document with `create_part_document` (folder `IdeaTo3D/<project>` in your active Fusion project, STL copies in `~/Documents/IdeaTo3D/<project>`), fixes failed print checks, then `create_assembly` opens a new assembly, inserts the parts and purchased STEP parts at their positions, grounds the first and rigidly joins the rest. `get_design_rules` works even while Fusion is closed.
+
 | Tool | What Claude can do |
 |---|---|
 | `get_design_rules` | Read the feature-plan format, design and printing rules, and your printer profile |

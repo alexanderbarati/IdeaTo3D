@@ -33,8 +33,20 @@ def bodies_of_design(design):
                 continue
         except Exception:
             pass
-        found += [(occ.component.name, b) for b in occ.bRepBodies if _solid_visible(b)]
+        found += [(_label(occ), b) for b in occ.bRepBodies if _solid_visible(b)]
     return found
+
+
+def _label(occ):
+    """Component name, or the reference/purchased ancestor it sits in (e.g. a STEP sub-assembly)."""
+    try:
+        for seg in occ.fullPathName.split("+"):
+            name = seg.rsplit(":", 1)[0]
+            if dfm.is_reference_name(name):
+                return name
+    except Exception:
+        pass
+    return occ.component.name
 
 
 def bodies_of_selection(ui):

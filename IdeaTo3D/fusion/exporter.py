@@ -23,6 +23,7 @@ def ask_path(fmt, name):
 
 
 def export(occurrence, fmt, path):
+    """occurrence may also be a component (e.g. the root of a part document)."""
     design = adsk.fusion.Design.cast(adsk.core.Application.get().activeProduct)
     em = design.exportManager
     if fmt == "stl":
@@ -40,7 +41,7 @@ def export(occurrence, fmt, path):
         except Exception:
             pass
     elif fmt == "step":
-        opts = em.createSTEPExportOptions(path, occurrence.component)
+        opts = em.createSTEPExportOptions(path, getattr(occurrence, "component", occurrence))
     else:
         raise ValueError("Unknown format " + fmt)
     if not em.execute(opts):

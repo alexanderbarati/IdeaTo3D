@@ -75,6 +75,8 @@ def offline(msg):
     if method == "tools/list":
         return ok({"tools": cache.get("tools") or []})
     if method == "tools/call":
+        if (msg.get("params") or {}).get("name") == "get_design_rules" and cache.get("design_rules"):
+            return ok({"content": [{"type": "text", "text": cache["design_rules"]}], "isError": False})
         return ok({"content": [{"type": "text", "text": OFFLINE}], "isError": True})
     if method == "prompts/list":
         return ok({"prompts": cache.get("prompts") or []})

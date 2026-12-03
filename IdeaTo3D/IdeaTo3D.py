@@ -256,6 +256,11 @@ def _build_and_report(plan, info=None):
 
     from .fusion import builder  # needs adsk; import lazily
     old = _occurrence()
+    try:
+        if old is not None and not old.component.parentDesign.parentDocument.isActive:
+            old = None  # belongs to another open document; leave it alone
+    except Exception:
+        old = None
     if old is not None:
         try:
             if _settings.get("replace_previous", True):
@@ -269,11 +274,157 @@ def _build_and_report(plan, info=None):
     occ = b.build()
     _state["plan"] = plan
     _state["occurrence"] = occ
+    _state["part_doc"] = None
     try:
         _app.activeViewport.fit()
     except Exception:
         pass
     return _report(plan, b.results, info)
+
+
+# --------------------------------------------------------------------------
+# Part documents and assemblies
+# --------------------------------------------------------------------------
+
+_parts = {}  # project -> {part name: {"doc": Document, "data_file": DataFile, "name": saved name}}
+
+
+def _part_export_dir(project):
+    from .fusion import exporter
+    folder = os.path.join(os.path.expanduser("~"), "Documents", "IdeaTo3D", exporter._safe(project))
+    os.makedirs(folder, exist_ok=True)
+    return folder
+
+
+def _doc_alive(doc):
+    try:
+        return doc is not None and doc.isValid
+    except Exception:
+        return False
+
+
+def _create_part_document(plan, project, export_fmt="stl"):
+    """Build one part as its own Fusion design document, check it, save it in the project folder."""
+    from .fusion import builder, documents, exporter
+    errors = dfm.validate_structure(plan)
+    if errors and not (plan or {}).get("features"):
+        raise ValueError("Plan cannot be built: " + "; ".join(errors))
+    name = (plan.get("name") or "Part").strip()
+    project = (project or name).strip()
+    known = _parts.setdefault(project, {}).get(name)
+    if known and _doc_alive(known["doc"]):
+        doc = known["doc"]
+        doc.activate()
+        design = adsk.fusion.Design.cast(doc.products.itemByProductType("DesignProductType"))
+        tl = design.timeline
+        if tl.count:
+            tl.moveToBeginning()
+            tl.deleteAllAfterMarker()
+        rebuilt = True
+    else:
+        doc, design = documents.new_design_document(name)
+        rebuilt = False
+    b = builder.PlanBuilder(plan, log=_log)
+    b.build(into_root=True)
+    _state.update({"plan": plan, "occurrence": None, "part_doc": name})
+    try:
+        _app.activeViewport.fit()
+    except Exception:
+        pass
+    report = _report(plan, b.results, {"source": "claude-app", "model": _mcp.get("client") or "Claude app"})
+    folder = documents.project_folder("IdeaTo3D/" + project)
+    data_file = documents.save_document(doc, name, folder, plan.get("summary", ""))
+    _parts[project][name] = {"doc": doc, "data_file": data_file, "name": data_file.name}
+    out = {"saved_as": "{} (Fusion project {} / IdeaTo3D / {})".format(data_file.name, _app.data.activeProject.name, project),
+           "updated_existing_document": rebuilt}
+    if export_fmt and export_fmt != "none":
+        path = os.path.join(_part_export_dir(project), "{}.{}".format(exporter._safe(name), export_fmt))
+        try:
+            out["exported"] = exporter.export(design.rootComponent, export_fmt, path)
+        except Exception as exc:
+            out["export_error"] = str(exc)
+    return report, out
+
+
+def _save_current_part():
+    name = _state.get("part_doc")
+    for project, parts in _parts.items():
+        info = parts.get(name or "")
+        if info and _doc_alive(info["doc"]):
+            info["doc"].activate()
+            if not info["doc"].save("Updated by Idea to 3D"):
+                raise RuntimeError("Fusion could not save {}.".format(name))
+            return {"saved": info["name"], "project": project}
+    raise RuntimeError("The current part is not a saved part document. Use create_part_document first.")
+
+
+def _create_assembly(args):
+    """New assembly document: insert saved parts and purchased STEP parts, ground the first, join the rest."""
+    from .fusion import documents
+    name = (args.get("name") or "Assembly").strip()
+    project = (args.get("project") or name).strip()
+    folder = documents.project_folder("IdeaTo3D/" + project)
+    known = _parts.get(project, {})
+    specs = args.get("parts") or []
+    if not specs:
+        raise ValueError("List the parts to insert.")
+    data_files = []
+    for spec in specs:
+        part = spec.get("part", "")
+        info = known.get(part)
+        df = info["data_file"] if info else documents.find_file(folder, part)
+        if df is None:
+            raise ValueError("No saved part named '{}' in IdeaTo3D/{}. Create it with create_part_document first.".format(part, project))
+        data_files.append(df)
+
+    doc, design = documents.new_design_document(name)
+    root = design.rootComponent
+    placed, notes = {}, []
+    for spec, df in zip(specs, data_files):
+        occ = documents.insert_part(root, df, spec)
+        placed.setdefault(spec["part"], occ)
+        label = spec.get("label") or spec["part"]
+        placed[label] = occ
+    for spec in args.get("purchased") or []:
+        try:
+            label = "Purchased - " + (spec.get("name") or os.path.splitext(os.path.basename(spec["step_path"]))[0])
+            occ = documents.import_step(design, spec["step_path"], dict(spec, name=label))
+            placed[spec.get("name") or label] = occ
+            specs = specs + [dict(spec, part=spec.get("name") or label, _occ=occ)]
+        except Exception as exc:
+            notes.append("Purchased part {}: {}".format(spec.get("name") or spec.get("step_path"), exc))
+    try:
+        design.snapshots.add()  # capture moved imports in the parametric timeline
+    except Exception:
+        pass
+
+    base_spec = specs[0]
+    base = placed[base_spec.get("label") or base_spec["part"]]
+    try:
+        base.isGrounded = True
+    except Exception:
+        pass
+    joints = []
+    for spec in specs[1:]:
+        occ = spec.get("_occ") or placed[spec.get("label") or spec["part"]]
+        mode = spec.get("joint", "rigid")
+        if mode == "none":
+            continue
+        target = placed.get(spec.get("join_to") or "") or base
+        try:
+            documents.rigid_join(design, target, occ, "{} to {}".format(spec.get("label") or spec["part"], target.component.name))
+            joints.append("{} -> {}".format(spec.get("label") or spec["part"], target.component.name))
+        except Exception as exc:
+            notes.append("Joint for {} failed: {}".format(spec.get("label") or spec["part"], exc))
+    try:
+        _app.activeViewport.fit()
+    except Exception:
+        pass
+    data_file = documents.save_document(doc, name, folder, args.get("description", ""))
+    _state.update({"plan": None, "occurrence": None, "part_doc": None})
+    report = _report(None, scope="all_bodies")
+    return report, {"assembly": data_file.name, "folder": "IdeaTo3D/" + project, "grounded": base.component.name,
+                    "rigid_joints": joints, "notes": notes}
 
 
 def _analyze_scope(scope, profile):
@@ -289,12 +440,14 @@ def _analyze_scope(scope, profile):
         if not found:
             raise RuntimeError("Select one or more bodies or components in Fusion first.")
         return analysis.analyze_bodies(found, profile)
+    if _state.get("part_doc") is not None and _occurrence() is None:
+        return analysis.analyze_bodies(analysis.bodies_of_design(_design()), profile)
     return analysis.analyze(_occurrence(), profile)
 
 
 def _report(plan, feature_results=None, info=None, scope="current_part"):
     profile = _profile()
-    if scope == "current_part" and _occurrence() is None and not plan:
+    if scope == "current_part" and _occurrence() is None and _state.get("part_doc") is None and not plan:
         scope = "all_bodies"
     static = dfm.check_plan(plan, profile) if plan else []
     # Static size/orientation estimates are superseded by the real per-part geometry.
@@ -488,6 +641,30 @@ def _mcp_tool(name, args):
         if errors:
             out["plan_warnings"] = errors
         return tr(out)
+    if name == "create_part_document":
+        plan = args.get("plan")
+        if isinstance(plan, str):
+            plan = json.loads(plan)
+        _send("status", {"busy": True, "stage": "building", "detail": "Building a part document…"})
+        try:
+            report, saved = _create_part_document(plan, args.get("project", ""), args.get("export", "stl"))
+        finally:
+            _send("status", {"busy": False})
+        out = _compact(report)
+        out.update(saved)
+        return tr(out)
+    if name == "save_current_part":
+        return tr(_save_current_part())
+    if name == "create_assembly":
+        _send("status", {"busy": True, "stage": "building", "detail": "Building the assembly…"})
+        try:
+            report, info = _create_assembly(args)
+        finally:
+            _send("status", {"busy": False})
+        out = _compact(report)
+        out.update(info)
+        out["next_steps"] = "Look at it with capture_view. " + out["next_steps"]
+        return tr(out)
     if name == "set_parameters":
         design = _design()
         values = args.get("values") or {}
@@ -533,12 +710,14 @@ def _mcp_tool(name, args):
     if name == "export_part":
         from .fusion import exporter
         occ = _occurrence()
+        if occ is None and _state.get("part_doc") is not None and _design():
+            occ = _design().rootComponent
         if occ is None:
             return tr("Nothing to export yet. Build a part first.", is_error=True)
         fmt = args.get("format", "stl")
         folder = os.path.expanduser(args.get("folder") or os.path.join("~", "Documents", "IdeaTo3D"))
         os.makedirs(folder, exist_ok=True)
-        path = os.path.join(folder, "{}.{}".format(exporter._safe(occ.component.name), fmt))
+        path = os.path.join(folder, "{}.{}".format(exporter._safe(getattr(occ, "component", occ).name), fmt))
         return tr({"exported": exporter.export(occ, fmt, path)})
     return tr("Unknown tool " + name, is_error=True)
 
@@ -565,7 +744,7 @@ def _start_mcp():
         return
     try:
         cfg = mcp_server.load_config()
-        mcp_server.write_tools_cache()
+        mcp_server.write_tools_cache(_settings.get("profile"))
         proto = mcp_server.Protocol(_mcp_executor, updater.local_version(), _mcp_activity, _queue)
         _mcp["server"] = mcp_server.McpHttpServer(proto, int(cfg["port"]), cfg["token"]).start()
         _mcp["port"] = _mcp["server"].port
@@ -742,6 +921,10 @@ class PaletteHTMLHandler(adsk.core.HTMLEventHandler):
                     _settings["api_key"] = ""
                 if isinstance(data.get("profile"), dict):
                     _settings["profile"].update(data["profile"])
+                    try:
+                        mcp_server.write_tools_cache(_settings.get("profile"))
+                    except Exception:
+                        _log(traceback.format_exc())
                 settings_store.save(_settings)
                 result = {"settings": settings_store.public(_settings)}
             elif action == "install_deps":

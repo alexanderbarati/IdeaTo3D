@@ -37,20 +37,27 @@ class PlanBuilder:
         self.occurrence = None
 
     # ------------------------------------------------------------------ api
-    def build(self):
+    def build(self, into_root=False):
+        """Build the plan. into_root=True builds straight into the root component
+        (a part document); otherwise into a new sub-component. Returns the
+        occurrence, or None for into_root."""
         root = self.design.rootComponent
         timeline = self.design.timeline
         start = timeline.count
         self._parameters()
 
-        occ = root.occurrences.addNewComponent(adsk.core.Matrix3D.create())
-        self.occurrence = occ
-        self.comp = occ.component
-        self.comp.name = self.plan.get("name") or "AI Part"
-        try:
-            occ.activate()
-        except Exception:
-            pass
+        if into_root:
+            occ = None
+            self.comp = root
+        else:
+            occ = root.occurrences.addNewComponent(adsk.core.Matrix3D.create())
+            self.occurrence = occ
+            self.comp = occ.component
+            self.comp.name = self.plan.get("name") or "AI Part"
+            try:
+                occ.activate()
+            except Exception:
+                pass
 
         for f in self.plan.get("features", []):
             entry = {"id": f.get("id"), "name": f.get("name"), "type": f.get("type"), "status": "ok", "message": ""}
@@ -77,7 +84,7 @@ class PlanBuilder:
             end = timeline.count - 1
             if end > start:
                 group = timeline.timelineGroups.add(start, end)
-                group.name = "AI: " + self.comp.name
+                group.name = "AI: " + (self.plan.get("name") or self.comp.name)
         except Exception:
             pass
         return occ

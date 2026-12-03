@@ -412,9 +412,10 @@ _RANK = {"pass": 0, "warn": 1, "fail": 2}
 
 
 def is_reference_name(name):
-    """Bodies named "REF ...", "REF_...", "ref-..." or containing "reference" are context, not printed."""
+    """Bodies named "REF ...", "REF_...", "ref-...", "Purchased - ..." or containing "reference" are not printed."""
     n = (name or "").strip()
-    return bool(re.match(r"(?i)ref(?:$|[\s_\-:.(\[])", n)) or "reference" in n.lower()
+    low = n.lower()
+    return bool(re.match(r"(?i)ref(?:$|[\s_\-:.(\[])", n)) or "reference" in low or low.startswith("purchased")
 
 
 def parts_report(parts, profile=None):
