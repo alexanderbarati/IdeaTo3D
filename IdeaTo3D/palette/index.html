@@ -20,6 +20,7 @@
       </div>
     </div>
     <div class="top-right">
+      <button class="pill update-pill hidden" id="updatePill" title="A new version is available">Update</button>
       <span class="pill" id="keyPill" title="API key status">No API key</span>
     </div>
   </header>
@@ -217,6 +218,44 @@
           <span id="sdkText">Checking SDK…</span>
           <button class="btn ghost small" id="installBtn">Install dependencies</button>
         </div>
+        <div class="task hidden" id="depsTask">
+          <div class="task-head"><span class="task-step" id="depsStep">Starting…</span><span class="task-pct" id="depsPct">0%</span></div>
+          <div class="bar"><div class="bar-fill" id="depsFill"></div></div>
+          <details class="log-wrap">
+            <summary>Show details</summary>
+            <pre class="log" id="depsLog"></pre>
+          </details>
+        </div>
+      </div>
+
+      <div class="card" id="updateCard">
+        <div class="row-between">
+          <span class="label">Updates</span>
+          <span class="hint" id="versionText">Version –</span>
+        </div>
+        <div class="update-status" id="updateStatus"></div>
+        <div class="task hidden" id="updateTask">
+          <div class="task-head"><span class="task-step" id="updateStep">Starting…</span><span class="task-pct" id="updatePct">0%</span></div>
+          <div class="bar"><div class="bar-fill" id="updateFill"></div></div>
+        </div>
+        <div class="btn-row">
+          <button class="btn ghost" id="checkUpdateBtn">Check for updates</button>
+          <button class="btn primary hidden" id="updateBtn">Update now</button>
+        </div>
+        <button class="linkish" id="zipUpdateBtn">Install an update from a zip file…</button>
+        <details class="sub">
+          <summary>Update source</summary>
+          <div class="field">
+            <label for="updRepo">GitHub repository (owner/name)</label>
+            <input type="text" id="updRepo" placeholder="alexanderbarati/IdeaTo3D" spellcheck="false">
+          </div>
+          <div class="grid2">
+            <div class="field"><label for="updBranch">Branch</label><input type="text" id="updBranch" placeholder="main" spellcheck="false"></div>
+            <div class="field"><label for="updToken">Access token</label><input type="password" id="updToken" placeholder="only for private repos" autocomplete="off"></div>
+          </div>
+          <div class="hint" id="tokenHint">A private repository needs a fine-grained GitHub token with read access to Contents.</div>
+          <label class="toggle"><input type="checkbox" id="checkUpdates"><span></span>Check for updates when the panel opens</label>
+        </details>
       </div>
 
       <div class="card" id="printCard">
@@ -242,7 +281,7 @@
         <label class="toggle"><input type="checkbox" id="replacePrev"><span></span>Replace the previous part when regenerating</label>
         <label class="toggle"><input type="checkbox" id="autoFix"><span></span>Automatically ask AI to fix failed checks</label>
       </div>
-      <p class="foot">Idea to 3D · v0.1.0</p>
+      <p class="foot" id="foot">Idea to 3D</p>
     </section>
   </main>
 

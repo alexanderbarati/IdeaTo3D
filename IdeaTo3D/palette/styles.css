@@ -278,3 +278,40 @@ textarea:focus, input:focus, select:focus { border-color: var(--accent-2); box-s
   .grid2, .kv { grid-template-columns: 1fr 1fr; }
   .stats { grid-template-columns: 1fr 1fr; }
 }
+
+/* ----- install / update progress ---------------------------------------- */
+.top-right { display: flex; gap: 6px; align-items: center; }
+.update-pill { cursor: pointer; color: var(--accent-ink); border: 0; font-weight: 650;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2)); }
+.task { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-radius: 8px;
+  background: var(--panel-2); border: 1px solid var(--line); }
+.task-head { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
+.task-step { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-pct { color: var(--muted); font-variant-numeric: tabular-nums; }
+.bar { height: 6px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.bar-fill { height: 100%; width: 0; border-radius: 4px; transition: width .35s ease;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2)); position: relative; overflow: hidden; }
+.task.running .bar-fill::after { content: ""; position: absolute; inset: 0;
+  background: linear-gradient(90deg, transparent, #ffffff55, transparent); animation: shimmer 1.2s linear infinite; }
+@keyframes shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+.task.ok .bar-fill { background: var(--ok); }
+.task.fail .bar-fill { background: var(--fail); }
+.log-wrap summary, details.sub summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+.log { margin: 6px 0 0; max-height: 140px; overflow: auto; font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--muted); white-space: pre-wrap; word-break: break-all; }
+details.sub { display: flex; flex-direction: column; gap: 8px; }
+details.sub[open] > summary { margin-bottom: 6px; }
+details.sub > .field, details.sub > .grid2, details.sub > .hint, details.sub > .toggle { margin-top: 8px; }
+.update-status { font-size: 12.5px; color: var(--muted); }
+.update-status:empty { display: none; }
+.update-status.new { color: var(--text); }
+.update-status.new b { color: var(--accent-2); }
+.update-status.restart { color: var(--ok); }
+.update-status.err { color: var(--warn); }
+.linkish { background: none; border: 0; padding: 0; color: var(--muted); text-decoration: underline; cursor: pointer; align-self: flex-start; font-size: 12px; }
+.linkish:hover { color: var(--text); }
+.top { gap: 8px; }
+.brand { min-width: 0; flex: 1; }
+.brand > div { min-width: 0; }
+.brand-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pill { white-space: nowrap; flex: none; }

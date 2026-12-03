@@ -14,6 +14,9 @@ DEFAULTS = {
     "effort": "high",
     "replace_previous": True,
     "auto_fix": False,
+    "check_updates": True,
+    "last_update_check": 0,
+    "update_source": {"repo": "alexanderbarati/IdeaTo3D", "branch": "main", "token": ""},
     "profile": default_profile(),
 }
 
@@ -24,8 +27,8 @@ def load():
         with open(SETTINGS_FILE, "r", encoding="utf-8") as fh:
             saved = json.load(fh)
         for k, v in saved.items():
-            if k == "profile" and isinstance(v, dict):
-                data["profile"].update(v)
+            if k in ("profile", "update_source") and isinstance(v, dict):
+                data[k].update(v)
             else:
                 data[k] = v
     except (OSError, ValueError):
@@ -57,4 +60,7 @@ def public(data):
     out["has_key"] = bool(key)
     out["key_hint"] = ("…" + key[-4:]) if key else ""
     out["key_from_env"] = bool(not data.get("api_key") and os.environ.get("ANTHROPIC_API_KEY"))
+    src = dict(data.get("update_source") or {})
+    out["update_source"] = {"repo": src.get("repo", ""), "branch": src.get("branch", "main"),
+                            "has_token": bool(src.get("token"))}
     return out

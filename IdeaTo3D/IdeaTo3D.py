@@ -8,15 +8,14 @@ timeline, then checks it for 3D printability and exports STL/3MF/STEP.
 import importlib
 import json
 import os
-import subprocess
-import sys
 import threading
+import time
 import traceback
 
 import adsk.core
 import adsk.fusion
 
-from .core import ai_client, dfm, settings as settings_store
+from .core import ai_client, dfm, installer, updater, settings as settings_store
 
 ADDIN_DIR = os.path.dirname(os.path.abspath(__file__))
 CMD_ID = "IdeaTo3D_Open"
@@ -154,38 +153,88 @@ def _start_generation(request, images, mode):
     threading.Thread(target=worker, daemon=True).start()
 
 
-def _python_exe():
-    cands = []
-    exe = sys.executable or ""
-    if os.path.basename(exe).lower().startswith("python"):
-        cands.append(exe)
-    if os.name == "nt":
-        cands += [os.path.join(sys.prefix, "python.exe"), os.path.join(sys.prefix, "Python", "python.exe")]
-    else:
-        cands += [os.path.join(sys.prefix, "bin", "python3"), os.path.join(sys.prefix, "bin", "python")]
-    for c in cands:
-        if os.path.isfile(c):
-            return c
-    raise RuntimeError("Could not find Fusion's Python executable (sys.prefix = {}).".format(sys.prefix))
+_maint = {"busy": None}  # "deps" | "update" | None
+
+
+def _progress_cb(kind):
+    """Throttled progress callback usable from worker threads."""
+    last = {"t": 0.0, "pct": -1}
+
+    def cb(percent, step, line=""):
+        now = time.time()
+        if percent != last["pct"] or now - last["t"] > 0.15:
+            last["t"], last["pct"] = now, percent
+            _fire(kind, 0, percent=percent, step=step, line=line)
+    return cb
 
 
 def _install_deps():
+    if _maint["busy"]:
+        _send("error", {"message": "Please wait, an install or update is already running."})
+        return
+    _maint["busy"] = "deps"
+
     def worker():
         try:
-            py = _python_exe()
-            flags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
-            os.makedirs(ai_client.LIB_DIR, exist_ok=True)
-            subprocess.run([py, "-m", "ensurepip", "--upgrade"], capture_output=True, creationflags=flags)
-            proc = subprocess.run(
-                [py, "-m", "pip", "install", "--upgrade", "--target", ai_client.LIB_DIR, "anthropic"],
-                capture_output=True, text=True, creationflags=flags)
-            if proc.returncode != 0:
-                raise RuntimeError((proc.stderr or proc.stdout or "pip failed")[-1500:])
-            _fire("deps", 0, ok=True, message="Installed the Anthropic SDK into the add-in's lib folder.")
+            installer.install(_progress_cb("deps_progress"))
+            _fire("deps", 0, ok=True, message="Dependencies installed. The add-in is ready.")
         except Exception as exc:
             _fire("deps", 0, ok=False, message=str(exc))
 
-    _send("deps", {"busy": True, "message": "Installing… this can take a minute."})
+    _send("deps", {"busy": True, "percent": 1, "step": "Starting…", "line": ""})
+    threading.Thread(target=worker, daemon=True).start()
+
+
+def _check_update(silent=False):
+    src = dict(_settings.get("update_source") or {})
+
+    def worker():
+        local = updater.local_version()
+        try:
+            info = updater.check_remote(src)
+            _fire("update_check", 0, ok=True, silent=silent, local=local, remote=info["version"],
+                  newer=updater.is_newer(info["version"], local))
+        except Exception as exc:
+            _fire("update_check", 0, ok=False, silent=silent, local=local, message=str(exc))
+
+    _settings["last_update_check"] = time.time()
+    try:
+        settings_store.save(_settings)
+    except Exception:
+        pass
+    threading.Thread(target=worker, daemon=True).start()
+
+
+def _run_update(zip_path=None):
+    if _maint["busy"]:
+        _send("error", {"message": "Please wait, an install or update is already running."})
+        return
+    _maint["busy"] = "update"
+    src = dict(_settings.get("update_source") or {})
+
+    def worker():
+        cb = _progress_cb("update_progress")
+        try:
+            if zip_path:
+                cb(10, "Reading {}…".format(os.path.basename(zip_path)))
+                with open(zip_path, "rb") as fh:
+                    data = fh.read()
+            else:
+                cb(5, "Checking GitHub for a newer version…")
+                remote = updater.check_remote(src)
+                local = updater.local_version()
+                if not updater.is_newer(remote["version"], local):
+                    raise updater.UpdateError("You already have the latest version ({}).".format(local))
+                cb(12, "Downloading version {}…".format(remote["version"]))
+                data = updater.download(src, cb)
+            res = updater.install_zip_bytes(data, cb, allow_same=bool(zip_path))
+            _fire("update_done", 0, ok=True, **res)
+        except Exception as exc:
+            if not isinstance(exc, updater.UpdateError):
+                _log(traceback.format_exc())
+            _fire("update_done", 0, ok=False, message=str(exc))
+
+    _send("update", {"busy": True, "percent": 2, "step": "Starting update…"})
     threading.Thread(target=worker, daemon=True).start()
 
 
@@ -273,10 +322,33 @@ class WorkerEventHandler(adsk.core.CustomEventHandler):
         try:
             data = json.loads(args.additionalInfo)
             kind = data.get("kind")
+            if kind == "deps_progress":
+                _send("deps", {"busy": True, "percent": data.get("percent"), "step": data.get("step"),
+                               "line": data.get("line", "")})
+                return
             if kind == "deps":
+                _maint["busy"] = None
                 importlib.invalidate_caches()
                 _send("deps", {"busy": False, "ok": data.get("ok"), "message": data.get("message"),
                                "sdk": ai_client.sdk_available()})
+                return
+            if kind == "update_progress":
+                _send("update", {"busy": True, "percent": data.get("percent"), "step": data.get("step")})
+                return
+            if kind == "update_check":
+                _send("update_check", data)
+                return
+            if kind == "update_done":
+                _maint["busy"] = None
+                if data.get("ok"):
+                    msg = "Updated from {} to {}. Restart Fusion (or stop and run the add-in) to load the new version.".format(
+                        data.get("previous"), data.get("version"))
+                    _send("update", {"busy": False, "ok": True, "restart": True, "message": msg,
+                                     "version": data.get("version"), "backup": data.get("backup")})
+                    if data.get("deps_changed"):
+                        _install_deps()
+                else:
+                    _send("update", {"busy": False, "ok": False, "message": data.get("message")})
                 return
             if data.get("job") != _state["job"]:
                 return  # cancelled or superseded
@@ -314,11 +386,36 @@ class PaletteHTMLHandler(adsk.core.HTMLEventHandler):
                 result = {"settings": settings_store.public(_settings), "sdk": ai_client.sdk_available(),
                           "printers": dfm.PRINTERS, "materials": list(dfm.MATERIALS),
                           "models": ai_client.MODELS, "report": _state.get("report"),
-                          "reference": _ref_public()}
+                          "reference": _ref_public(), "version": updater.local_version(),
+                          "maintenance": _maint["busy"]}
+                due = time.time() - float(_settings.get("last_update_check") or 0) > 12 * 3600
+                if _settings.get("check_updates", True) and due and (_settings.get("update_source") or {}).get("repo"):
+                    _check_update(silent=True)
+            elif action == "check_update":
+                _check_update(silent=False)
+            elif action == "update_github":
+                _run_update()
+            elif action == "update_zip":
+                dlg = _ui.createFileDialog()
+                dlg.title = "Install Idea to 3D update from zip"
+                dlg.filter = "Zip archive (*.zip)"
+                if dlg.showOpen() == adsk.core.DialogResults.DialogOK:
+                    _run_update(dlg.filename)
+                else:
+                    result = {"cancelled": True}
             elif action == "save_settings":
-                for k in ("model", "effort", "replace_previous", "auto_fix"):
+                for k in ("model", "effort", "replace_previous", "auto_fix", "check_updates"):
                     if k in data:
                         _settings[k] = data[k]
+                if isinstance(data.get("update_source"), dict):
+                    src = _settings.setdefault("update_source", {})
+                    for k in ("repo", "branch"):
+                        if k in data["update_source"]:
+                            src[k] = str(data["update_source"][k]).strip()
+                    if data["update_source"].get("token"):
+                        src["token"] = data["update_source"]["token"].strip()
+                    if data["update_source"].get("clear_token"):
+                        src["token"] = ""
                 if data.get("api_key"):
                     _settings["api_key"] = data["api_key"].strip()
                 if data.get("clear_key"):

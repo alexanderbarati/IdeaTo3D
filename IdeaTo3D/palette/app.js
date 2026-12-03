@@ -61,6 +61,8 @@
     if (action === "result") return showResult(data);
     if (action === "error") return toast(data.message || "Something went wrong.", "error");
     if (action === "deps") return showDeps(data);
+    if (action === "update") return showUpdate(data);
+    if (action === "update_check") return showUpdateCheck(data);
   }
 
   // ------------------------------------------------------------------- tabs
@@ -353,6 +355,12 @@
     $$("#process button").forEach((b) => b.classList.toggle("on", b.dataset.value === (p.process || "FDM")));
     $("#replacePrev").checked = !!s.replace_previous;
     $("#autoFix").checked = !!s.auto_fix;
+    const src = s.update_source || {};
+    $("#updRepo").value = src.repo || "";
+    $("#updBranch").value = src.branch || "main";
+    $("#tokenHint").textContent = src.has_token ? "An access token is saved. Paste a new one to replace it." :
+      "A private repository needs a fine-grained GitHub token with read access to Contents.";
+    $("#checkUpdates").checked = s.check_updates !== false;
     const pill = $("#keyPill");
     pill.textContent = s.has_key ? "API key " + s.key_hint : "No API key";
     pill.className = "pill " + (s.has_key ? "ok" : "bad");
@@ -396,20 +404,123 @@
     save(profilePatch());
   }));
 
+  // Shared progress widget: task = "deps" | "update".
+  function setTask(task, d) {
+    const box = $("#" + task + "Task");
+    box.classList.remove("hidden");
+    const pct = Math.max(0, Math.min(100, Math.round(d.percent || 0)));
+    $("#" + task + "Fill").style.width = pct + "%";
+    $("#" + task + "Pct").textContent = pct + "%";
+    if (d.step) $("#" + task + "Step").textContent = d.step;
+    box.classList.toggle("running", !!d.busy);
+    box.classList.toggle("ok", !d.busy && d.ok === true);
+    box.classList.toggle("fail", !d.busy && d.ok === false);
+  }
+
   function showDeps(d) {
-    const text = $("#sdkText");
     $("#installBtn").disabled = !!d.busy;
-    if (d.busy) { text.innerHTML = ""; text.append(el("span", "", d.message || "Installing…")); return; }
-    if (d.message) toast(d.message, d.ok ? "success" : "error");
+    if (d.busy) {
+      setTask("deps", d);
+      if (d.line) {
+        const log = $("#depsLog");
+        log.textContent = (log.textContent + d.line + "\n").split("\n").slice(-200).join("\n");
+        log.scrollTop = log.scrollHeight;
+      }
+      $("#sdkText").innerHTML = "";
+      $("#sdkText").append(el("span", "", "Installing dependencies…"));
+      return;
+    }
+    setTask("deps", { busy: false, ok: d.ok, percent: d.ok ? 100 : parseInt($("#depsPct").textContent, 10) || 0,
+                      step: d.ok ? "Installed" : "Failed" });
+    if (!d.ok && d.message) {
+      const log = $("#depsLog");
+      log.textContent += "\n" + d.message + "\n";
+      $("#depsTask details").open = true;
+    }
+    if (d.message) toast(d.ok ? d.message : "Install failed. Open “Show details” for the pip output.", d.ok ? "success" : "error");
     setSdk(d.sdk);
   }
   function setSdk(ok) {
     const text = $("#sdkText");
     text.innerHTML = "";
     text.append(el("span", ok ? "ok" : "bad", ok ? "● Anthropic SDK installed" : "● Anthropic SDK missing"));
-    $("#installBtn").textContent = ok ? "Update SDK" : "Install dependencies";
+    $("#installBtn").textContent = ok ? "Reinstall / update SDK" : "Install dependencies";
   }
-  $("#installBtn").addEventListener("click", () => call("install_deps").catch((e) => toast(e.message, "error")));
+  $("#installBtn").addEventListener("click", () => {
+    $("#depsLog").textContent = "";
+    setTask("deps", { busy: true, percent: 1, step: "Starting…" });
+    $("#installBtn").disabled = true;
+    call("install_deps").catch((e) => { $("#installBtn").disabled = false; toast(e.message, "error"); });
+  });
+
+  // ----------------------------------------------------------------- updates
+  function updateStatus(text, kind, html) {
+    const s = $("#updateStatus");
+    s.className = "update-status " + (kind || "");
+    if (html) s.innerHTML = html; else s.textContent = text || "";
+  }
+  function setUpdateBusy(busy) {
+    ["#checkUpdateBtn", "#updateBtn", "#zipUpdateBtn"].forEach((id) => { $(id).disabled = busy; });
+  }
+  function showUpdateCheck(d) {
+    $("#checkUpdateBtn").disabled = false;
+    if (!d.ok) {
+      if (!d.silent) updateStatus("Could not check: " + d.message, "err");
+      return;
+    }
+    if (d.newer) {
+      const esc = (t) => String(t).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+      updateStatus("", "new", "Version <b>" + esc(d.remote) + "</b> is available (you have " + esc(d.local) + ").");
+      $("#updateBtn").classList.remove("hidden");
+      $("#updateBtn").textContent = "Update to " + d.remote;
+      $("#updatePill").classList.remove("hidden");
+      $("#updatePill").textContent = "Update"; $("#updatePill").title = "Version " + d.remote + " is available";
+    } else {
+      $("#updateBtn").classList.add("hidden");
+      $("#updatePill").classList.add("hidden");
+      if (!d.silent) updateStatus("You have the latest version (" + d.local + ").");
+    }
+  }
+  function showUpdate(d) {
+    setUpdateBusy(!!d.busy);
+    if (d.busy) { setTask("update", d); return; }
+    setTask("update", { busy: false, ok: d.ok, percent: d.ok ? 100 : parseInt($("#updatePct").textContent, 10) || 0,
+                        step: d.ok ? "Installed" : "Update failed" });
+    if (d.ok) {
+      updateStatus(d.message, "restart");
+      $("#updateBtn").classList.add("hidden");
+      $("#updatePill").classList.add("hidden");
+      $("#versionText").textContent = "Version " + d.version + " (restart to load)";
+      toast("Update installed. Restart Fusion to use it.", "success");
+    } else {
+      updateStatus(d.message, "err");
+      toast(d.message, "error");
+    }
+  }
+  function startUpdate(action) {
+    setUpdateBusy(true);
+    updateStatus("");
+    setTask("update", { busy: true, percent: 2, step: action === "update_zip" ? "Choose a zip file…" : "Starting update…" });
+    call(action).then((r) => {
+      if (r && r.cancelled) { setUpdateBusy(false); $("#updateTask").classList.add("hidden"); }
+    }).catch((e) => { setUpdateBusy(false); showUpdate({ busy: false, ok: false, message: e.message }); });
+  }
+  $("#checkUpdateBtn").addEventListener("click", () => {
+    $("#checkUpdateBtn").disabled = true;
+    updateStatus("Checking…");
+    call("check_update").catch((e) => { $("#checkUpdateBtn").disabled = false; updateStatus(e.message, "err"); });
+  });
+  $("#updateBtn").addEventListener("click", () => startUpdate("update_github"));
+  $("#zipUpdateBtn").addEventListener("click", () => startUpdate("update_zip"));
+  $("#updatePill").addEventListener("click", () => { showTab("settings"); $("#updateCard").scrollIntoView({ behavior: "smooth" }); });
+  function saveSource() {
+    const src = { repo: $("#updRepo").value.trim(), branch: $("#updBranch").value.trim() || "main" };
+    const tok = $("#updToken").value.trim();
+    if (tok) src.token = tok;
+    save({ update_source: src }).then(() => { $("#updToken").value = ""; });
+  }
+  ["#updRepo", "#updBranch", "#updToken"].forEach((id) => $(id).addEventListener("change", saveSource));
+  $("#checkUpdates").addEventListener("change", () => save({ check_updates: $("#checkUpdates").checked }));
 
   // -------------------------------------------------------------------- init
   function init(res) {
@@ -418,6 +529,10 @@
     state.models = res.models || [];
     applySettings(res.settings || {});
     setSdk(res.sdk);
+    $("#versionText").textContent = "Version " + (res.version || "?");
+    $("#foot").textContent = "Idea to 3D · v" + (res.version || "?");
+    if (res.maintenance === "deps") setTask("deps", { busy: true, percent: 50, step: "Installing…" });
+    if (res.maintenance === "update") setTask("update", { busy: true, percent: 50, step: "Updating…" });
     if (res.reference) showReference(res.reference);
     if (res.report) showResult(res.report);
     if (!res.settings || !res.settings.has_key) showTab("settings");
@@ -442,13 +557,14 @@
     plan: null,
     settings: {
       model: "claude-opus-5-5", effort: "high", replace_previous: true, auto_fix: false,
-      has_key: true, key_hint: "…demo", key_from_env: false,
+      has_key: true, key_hint: "…demo", key_from_env: false, check_updates: true,
+      update_source: { repo: "alexanderbarati/IdeaTo3D", branch: "main", has_token: false },
       profile: { process: "FDM", printer: "bambu_x1", material: "PLA", nozzle: 0.4, layer_height: 0.2, max_overhang_deg: 45 },
     },
     init() {
       $("#modelLabel").textContent = "Demo mode · open in Fusion to build parts";
       return Promise.resolve({
-        settings: this.settings, sdk: true, reference: null, report: null,
+        settings: this.settings, sdk: false, reference: null, report: null, version: "0.2.0",
         printers: {
           bambu_x1: { label: "Bambu Lab X1 / P1 / A1", volume: [256, 256, 256] },
           prusa_mk4: { label: "Prusa MK4", volume: [250, 210, 220] },
@@ -476,7 +592,26 @@
       if (action === "cancel") return Promise.resolve({ ok: true });
       if (action.startsWith("reference")) return Promise.reject(new Error("Open the palette inside Fusion to use reference models."));
       if (action === "export") return Promise.reject(new Error("Export works inside Fusion."));
-      if (action === "install_deps") return Promise.resolve({ ok: true });
+      if (action === "install_deps") {
+        const lines = [["Collecting anthropic>=2.16", 14], ["  Downloading anthropic-2.16.0-py3-none-any.whl (310 kB)", 14], ["Collecting httpx<1,>=0.25.0", 22],
+          ["Collecting pydantic<3,>=1.9.0", 30], ["  Downloading pydantic_core-2.41.5-cp312-cp312-win_amd64.whl (2.0 MB)", 30], ["Collecting jiter<1,>=0.4.0", 42],
+          ["Collecting anyio<5,>=3.5.0", 54], ["Installing collected packages: typing-extensions, sniffio, idna, h11, jiter, distro, certifi, annotated-types, pydantic-core, httpcore, anyio, pydantic, httpx, anthropic", 75],
+          ["Successfully installed anthropic-2.16.0 httpx-0.28.1 pydantic-2.12.4 …", 100]];
+        lines.forEach(([line, pct], i) => setTimeout(() => showDeps({ busy: true, percent: pct, line,
+          step: pct === 100 ? "Installed anthropic-2.16.0 …" : pct >= 75 ? "Installing 14 packages…" : line.trim() }), 450 * (i + 1)));
+        setTimeout(() => showDeps({ busy: false, ok: true, sdk: true, message: "Dependencies installed. The add-in is ready." }), 450 * (lines.length + 1));
+        return Promise.resolve({ ok: true });
+      }
+      if (action === "check_update") {
+        setTimeout(() => showUpdateCheck({ ok: true, local: "0.2.0", remote: "0.3.0", newer: true }), 600);
+        return Promise.resolve({ ok: true });
+      }
+      if (action === "update_github" || action === "update_zip") {
+        [[8, "Checking GitHub for a newer version…"], [30, "Downloading… 120 of 410 KB"], [55, "Downloading… 410 of 410 KB"], [65, "Unpacking…"], [75, "Backing up version 0.2.0…"], [85, "Installing 46 files…"]]
+          .forEach(([percent, step], i) => setTimeout(() => showUpdate({ busy: true, percent, step }), 400 * (i + 1)));
+        setTimeout(() => showUpdate({ busy: false, ok: true, version: "0.3.0", message: "Updated from 0.2.0 to 0.3.0. Restart Fusion (or stop and run the add-in) to load the new version." }), 2900);
+        return Promise.resolve({ ok: true });
+      }
       return Promise.resolve({});
     },
   };

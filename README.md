@@ -24,12 +24,12 @@ Describe a product, drop in a photo or sketch, or point at a model you already h
 
 ## Install
 
-1. **Get the code.** Clone or download this repository. The add-in is the `IdeaTo3D/` folder.
+1. **Get the code.** Clone or download [this repository](https://github.com/alexanderbarati/IdeaTo3D) (**Code → Download ZIP**). The add-in is the `IdeaTo3D/` folder inside it.
 2. **Add it to Fusion.** Open **Utilities → Add-Ins → Scripts and Add-Ins** (Shift+S), go to the **Add-Ins** tab, click **+**, and choose the `IdeaTo3D` folder. Alternatively, copy the folder to:
    - Windows: `%APPDATA%\Autodesk\Autodesk Fusion 360\API\AddIns\`
    - macOS: `~/Library/Application Support/Autodesk/Autodesk Fusion 360/API/AddIns/`
 3. **Run it.** Select **IdeaTo3D** and click **Run**. Tick **Run on Startup** if you want it every time. An **Idea to 3D** button appears under **Utilities → Add-Ins** and in the **Create** menu of the Design workspace.
-4. **Install the Anthropic SDK** for Fusion's built-in Python. In the palette, open **Settings** (gear icon) and click **Install dependencies**. This runs `pip install --target IdeaTo3D/lib anthropic` with Fusion's own Python, so the binary wheels match. It takes about a minute.
+4. **Install the Anthropic SDK** for Fusion's built-in Python. In the palette, open **Settings** (gear icon) and click **Install dependencies**. This runs `pip install --target IdeaTo3D/lib -r requirements.txt` with Fusion's own Python, so the binary wheels match. A progress bar shows each package as it is resolved, downloaded and installed, and **Show details** displays the live pip output. It takes about a minute.
 5. **Add your API key.** Create a key at [console.anthropic.com](https://console.anthropic.com/), paste it into **Settings → API key**, and click **Save**. It is stored in `~/.idea_to_3d/settings.json`, readable only by your user. You can also set the `ANTHROPIC_API_KEY` environment variable before starting Fusion.
 
 <details>
@@ -59,6 +59,17 @@ Restart the add-in afterwards.
 
 Everything Claude builds lands in its own component, so it never touches your other geometry. The palette also opens in a normal browser in **demo mode** (open `IdeaTo3D/palette/index.html`), which is handy for UI work.
 
+## Updating
+
+Open **Settings → Updates**. The panel checks [github.com/alexanderbarati/IdeaTo3D](https://github.com/alexanderbarati/IdeaTo3D) when it opens (at most twice a day), and an **Update** badge appears in the header when a newer version exists.
+
+- **Update now** downloads the branch from GitHub, backs up the current version to `~/.idea_to_3d/backups/`, installs the new files and keeps your installed dependencies (`lib/`). If `requirements.txt` changed, the dependencies are reinstalled automatically. A progress bar shows each step.
+- **Install an update from a zip file…** does the same from a zip you downloaded (for example **Code → Download ZIP** on GitHub).
+- **Restart Fusion** (or stop and run the add-in) afterwards to load the new version.
+- **Update source** lets you change the repository and branch. If the repository is private, add a fine-grained GitHub token with read access to *Contents*; it is stored in `~/.idea_to_3d/settings.json`.
+
+A new version is published by raising `version` in `IdeaTo3D/IdeaTo3D.manifest` and pushing to `main`.
+
 ## How it works
 
 ```
@@ -68,7 +79,8 @@ Everything Claude builds lands in its own component, so it never touches your ot
                                             ├─ fusion/builder.py   plan → parameters, sketches, features
                                             ├─ fusion/analysis.py  mesh → overhangs, bed contact, size
                                             ├─ core/dfm.py         static + geometric print checks
-                                            └─ fusion/exporter.py  STL / 3MF / STEP
+                                            ├─ fusion/exporter.py  STL / 3MF / STEP
+                                            └─ core/installer.py, core/updater.py  deps + self-update
 ```
 
 - **The feature plan** (`core/schema.py`) is a JSON schema enforced through Claude's structured outputs. Each request uses adaptive thinking at the chosen effort, and server-side refusal fallbacks are enabled.
