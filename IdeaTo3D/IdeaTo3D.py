@@ -11,22 +11,25 @@ import os
 import threading
 import time
 import traceback
+import uuid
 
 import adsk.core
 import adsk.fusion
 
-from .core import ai_client, dfm, installer, updater, settings as settings_store
+from .core import ai_client, dfm, installer, mcp_server, updater, settings as settings_store
 
 ADDIN_DIR = os.path.dirname(os.path.abspath(__file__))
 CMD_ID = "IdeaTo3D_Open"
 PALETTE_ID = "IdeaTo3D_Palette"
 EVENT_ID = "IdeaTo3D_WorkerEvent"
+MCP_EVENT_ID = "IdeaTo3D_MCPCall"
 PANEL_IDS = ["SolidScriptsAddinsPanel", "SolidCreatePanel"]
 
 _app = None
 _ui = None
 _handlers = []
 _event = None
+_mcp_event = None
 _settings = None
 _lock = threading.Lock()
 _state = {
@@ -247,8 +250,9 @@ def _run_update(zip_path=None):
 def _build_and_report(plan, info=None):
     structure = dfm.validate_structure(plan)
     if structure and not plan.get("features"):
-        _send("error", {"message": "The plan could not be built: " + "; ".join(structure)})
-        return
+        msg = "The plan could not be built: " + "; ".join(structure)
+        _send("error", {"message": msg})
+        raise ValueError(msg)
 
     from .fusion import builder  # needs adsk; import lazily
     old = _occurrence()
@@ -269,7 +273,7 @@ def _build_and_report(plan, info=None):
         _app.activeViewport.fit()
     except Exception:
         pass
-    _report(plan, b.results, info)
+    return _report(plan, b.results, info)
 
 
 def _report(plan, feature_results=None, info=None):
@@ -310,10 +314,218 @@ def _report(plan, feature_results=None, info=None):
     _send("result", report)
 
     needs_fix = any(c["status"] == "fail" for c in checks)
-    if needs_fix and _settings.get("auto_fix") and _state["fix_rounds"] < 2 and info is not None:
+    from_api = info is not None and (info or {}).get("source") != "claude-app"
+    if needs_fix and from_api and _settings.get("auto_fix") and _state["fix_rounds"] < 2:
         _state["fix_rounds"] += 1
         _start_generation(_state.get("last_request", ""), None, "fix")
+    return report
 
+
+
+# --------------------------------------------------------------------------
+# Claude app (MCP) mode: a local server that lets Claude Desktop / Claude Code
+# drive the add-in on the user's subscription, without an API key.
+# --------------------------------------------------------------------------
+
+_mcp = {"server": None, "error": None, "port": None, "client": None, "last_tool": None, "calls": {}}
+
+
+def _mcp_executor(name, args):
+    """Called on an HTTP thread: hand the call to Fusion's main thread and wait."""
+    call_id = uuid.uuid4().hex
+    entry = {"name": name, "args": args, "event": threading.Event(), "result": None}
+    _mcp["calls"][call_id] = entry
+    _app.fireCustomEvent(MCP_EVENT_ID, call_id)
+    if not entry["event"].wait(240):
+        _mcp["calls"].pop(call_id, None)
+        return mcp_server.text_result("Fusion did not respond within 4 minutes. Close any open dialog in Fusion and try again.", is_error=True)
+    return entry["result"]
+
+
+def _mcp_activity(event):
+    if event.get("type") == "initialize":
+        _mcp["client"] = event.get("client")
+
+
+def _compact(report):
+    if not report:
+        return {"part": None, "message": "No part has been built yet."}
+    return {
+        "part": (report.get("plan") or {}).get("name"),
+        "printability_score": report.get("score"),
+        "checks": [{k: c[k] for k in ("rule", "status", "detail")} for c in report.get("checks", [])],
+        "features": [{"id": f["id"], "status": f["status"], "message": f.get("message", "")} for f in report.get("features", [])],
+        "stats": report.get("stats", {}),
+        "parameters": [{"name": p["name"], "expression": p["expression"], "value": p["value"]} for p in report.get("parameters", [])],
+    }
+
+
+def _capture(view="current"):
+    import base64
+    import tempfile
+    vp = _app.activeViewport
+    orient = {
+        "iso": adsk.core.ViewOrientations.IsoTopRightViewOrientation,
+        "front": adsk.core.ViewOrientations.FrontViewOrientation,
+        "top": adsk.core.ViewOrientations.TopViewOrientation,
+        "right": adsk.core.ViewOrientations.RightViewOrientation,
+    }.get(view)
+    if orient is not None:
+        cam = vp.camera
+        cam.viewOrientation = orient
+        cam.isFitView = True
+        vp.camera = cam
+        adsk.doEvents()
+    path = os.path.join(tempfile.gettempdir(), "idea_to_3d_view.png")
+    if not vp.saveAsImageFile(path, 1024, 768):
+        raise RuntimeError("Fusion could not capture the viewport.")
+    with open(path, "rb") as fh:
+        return base64.standard_b64encode(fh.read()).decode("ascii")
+
+
+def _mcp_tool(name, args):
+    tr = mcp_server.text_result
+    if name == "get_design_rules":
+        return tr(mcp_server.design_rules_text(_profile()))
+    if name == "build_part":
+        plan = args.get("plan")
+        if isinstance(plan, str):
+            plan = json.loads(plan)
+        errors = dfm.validate_structure(plan)
+        if errors and not (plan or {}).get("features"):
+            return tr({"error": "Plan cannot be built", "problems": errors}, is_error=True)
+        _send("status", {"busy": True, "stage": "building", "detail": "Building from the Claude app…"})
+        try:
+            report = _build_and_report(plan, {"source": "claude-app", "model": _mcp.get("client") or "Claude app"})
+        finally:
+            _send("status", {"busy": False})
+        out = _compact(report)
+        if errors:
+            out["plan_warnings"] = errors
+        return tr(out)
+    if name == "set_parameters":
+        design = _design()
+        values = args.get("values") or {}
+        problems = []
+        for pname, expr in values.items():
+            up = design.userParameters.itemByName(pname) if design else None
+            if not up:
+                problems.append("{}: no such parameter".format(pname))
+                continue
+            old = up.expression
+            try:
+                up.expression = str(expr)
+                for p in (_state.get("plan") or {}).get("parameters", []):
+                    if p["name"] == pname:
+                        p["expression"] = str(expr)
+            except Exception as exc:
+                up.expression = old
+                problems.append("{}: Fusion rejected '{}' ({})".format(pname, expr, exc))
+        out = _compact(_report(_state["plan"])) if _state.get("plan") else {}
+        if problems:
+            out["problems"] = problems
+        return tr(out, is_error=bool(problems) and len(problems) == len(values))
+    if name == "get_current_part":
+        if not _state.get("plan"):
+            return tr({"part": None, "message": "No part has been built in this Fusion session yet."})
+        return tr({"plan": _state["plan"], "report": _compact(_state.get("report"))})
+    if name == "check_printability":
+        if not _state.get("plan"):
+            return tr("No part has been built yet.", is_error=True)
+        return tr(_compact(_report(_state["plan"])))
+    if name == "capture_view":
+        return mcp_server.image_result(_capture(args.get("view") or "iso"), "Fusion viewport ({})".format(args.get("view") or "iso"))
+    if name == "get_reference_from_selection":
+        from .fusion import reference
+        ref = reference.from_selection()
+        _state["reference"] = ref
+        content = []
+        if ref.get("image"):
+            content.append({"type": "image", "data": ref["image"]["data"], "mimeType": ref["image"]["media_type"]})
+        content.append({"type": "text", "text": ref.get("summary", "")})
+        return {"content": content, "isError": False}
+    if name == "export_part":
+        from .fusion import exporter
+        occ = _occurrence()
+        if occ is None:
+            return tr("Nothing to export yet. Build a part first.", is_error=True)
+        fmt = args.get("format", "stl")
+        folder = os.path.expanduser(args.get("folder") or os.path.join("~", "Documents", "IdeaTo3D"))
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, "{}.{}".format(exporter._safe(occ.component.name), fmt))
+        return tr({"exported": exporter.export(occ, fmt, path)})
+    return tr("Unknown tool " + name, is_error=True)
+
+
+class McpCallHandler(adsk.core.CustomEventHandler):
+    def notify(self, args):
+        entry = _mcp["calls"].pop(args.additionalInfo, None)
+        if entry is None:
+            return
+        try:
+            _mcp["last_tool"] = entry["name"]
+            _send("mcp", _mcp_public())
+            entry["result"] = _mcp_tool(entry["name"], entry["args"])
+        except Exception as exc:
+            _log(traceback.format_exc())
+            entry["result"] = mcp_server.text_result("Error in Fusion: {}".format(exc), is_error=True)
+        finally:
+            entry["event"].set()
+
+
+def _start_mcp():
+    _stop_mcp()
+    if not _settings.get("mcp_enabled", True):
+        return
+    try:
+        cfg = mcp_server.load_config()
+        mcp_server.write_tools_cache()
+        proto = mcp_server.Protocol(_mcp_executor, updater.local_version(), _mcp_activity)
+        _mcp["server"] = mcp_server.McpHttpServer(proto, int(cfg["port"]), cfg["token"]).start()
+        _mcp["port"] = _mcp["server"].port
+        _mcp["error"] = None
+    except Exception as exc:
+        _mcp["error"] = "Could not start the local server on port {}: {}".format(
+            (mcp_server.load_config() or {}).get("port"), exc)
+        _log(_mcp["error"])
+
+
+def _stop_mcp():
+    if _mcp.get("server"):
+        _mcp["server"].stop()
+    _mcp["server"] = None
+
+
+def _mcp_public():
+    cfg = mcp_server.load_config()
+    from .core import mcp_package
+    return {
+        "enabled": bool(_settings.get("mcp_enabled", True)),
+        "running": _mcp.get("server") is not None,
+        "port": cfg["port"],
+        "error": _mcp.get("error"),
+        "client": _mcp.get("client"),
+        "last_tool": _mcp.get("last_tool"),
+        "claude_code": mcp_server.claude_code_command(cfg),
+        "desktop_snippet": mcp_server.desktop_config_snippet(mcp_package.BRIDGE_PY),
+    }
+
+
+def _install_desktop_extension():
+    import subprocess
+    from .core import mcp_package
+    path = os.path.join(mcp_server.CONFIG_DIR, "IdeaTo3D-Fusion.mcpb")
+    mcp_package.build_mcpb(path, updater.local_version())
+    try:
+        if os.name == "nt":
+            os.startfile(path)  # noqa: S606 - opens the file with Claude Desktop
+        else:
+            subprocess.Popen(["open", path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        opened = True
+    except Exception:
+        _log(traceback.format_exc())
+        opened = False
+    return {"path": path, "opened": opened}
 
 # --------------------------------------------------------------------------
 # Event handlers
@@ -389,10 +601,26 @@ class PaletteHTMLHandler(adsk.core.HTMLEventHandler):
                           "printers": dfm.PRINTERS, "materials": list(dfm.MATERIALS),
                           "models": ai_client.MODELS, "report": _state.get("report"),
                           "reference": _ref_public(), "version": updater.local_version(),
-                          "maintenance": _maint["busy"]}
+                          "maintenance": _maint["busy"], "mcp": _mcp_public()}
                 due = time.time() - float(_settings.get("last_update_check") or 0) > 12 * 3600
                 if _settings.get("check_updates", True) and due and (_settings.get("update_source") or {}).get("repo"):
                     _check_update(silent=True)
+            elif action == "mcp_info":
+                result = {"mcp": _mcp_public()}
+            elif action == "mcp_enable":
+                _settings["mcp_enabled"] = bool(data.get("enabled"))
+                settings_store.save(_settings)
+                _start_mcp()
+                result = {"mcp": _mcp_public()}
+            elif action == "mcp_install_desktop":
+                result = _install_desktop_extension()
+            elif action == "reveal_file":
+                import subprocess
+                target = data.get("path") or mcp_server.CONFIG_DIR
+                if os.name == "nt":
+                    subprocess.Popen(["explorer", "/select,", target])
+                else:
+                    subprocess.Popen(["open", "-R", target], stdin=subprocess.DEVNULL)
             elif action == "check_update":
                 _check_update(silent=False)
             elif action == "update_github":
@@ -406,7 +634,7 @@ class PaletteHTMLHandler(adsk.core.HTMLEventHandler):
                 else:
                     result = {"cancelled": True}
             elif action == "save_settings":
-                for k in ("model", "effort", "replace_previous", "auto_fix", "check_updates"):
+                for k in ("model", "effort", "replace_previous", "auto_fix", "check_updates", "engine"):
                     if k in data:
                         _settings[k] = data[k]
                 if isinstance(data.get("update_source"), dict):
@@ -534,7 +762,7 @@ def show_palette():
 # --------------------------------------------------------------------------
 
 def run(context):
-    global _app, _ui, _event, _settings
+    global _app, _ui, _event, _mcp_event, _settings
     try:
         _app = adsk.core.Application.get()
         _ui = _app.userInterface
@@ -549,6 +777,12 @@ def run(context):
         on_worker = WorkerEventHandler()
         _event.add(on_worker)
         _handlers.append(on_worker)
+
+        _mcp_event = _app.registerCustomEvent(MCP_EVENT_ID)
+        on_mcp = McpCallHandler()
+        _mcp_event.add(on_mcp)
+        _handlers.append(on_mcp)
+        _start_mcp()
 
         cmd_def = _ui.commandDefinitions.itemById(CMD_ID)
         if not cmd_def:
@@ -587,8 +821,11 @@ def stop(context):
         cmd_def = _ui.commandDefinitions.itemById(CMD_ID)
         if cmd_def:
             cmd_def.deleteMe()
+        _stop_mcp()
         if _event:
             _app.unregisterCustomEvent(EVENT_ID)
+        if _mcp_event:
+            _app.unregisterCustomEvent(MCP_EVENT_ID)
         _handlers.clear()
     except Exception:
         if _ui:

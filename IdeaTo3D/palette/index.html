@@ -21,7 +21,8 @@
     </div>
     <div class="top-right">
       <button class="pill update-pill hidden" id="updatePill" title="A new version is available">Update</button>
-      <span class="pill" id="keyPill" title="API key status">No API key</span>
+      <span class="pill api-only" id="keyPill" title="API key status">No API key</span>
+      <span class="pill conn-pill app-only" id="appPill" title="Claude app connection"><i></i><span>Claude app</span></span>
     </div>
   </header>
 
@@ -43,7 +44,7 @@
         <div class="chips" id="examples"></div>
       </div>
 
-      <div class="card">
+      <div class="card api-only">
         <div class="row-between">
           <span class="label">Photos or sketches</span>
           <span class="hint">optional · up to 4</span>
@@ -56,7 +57,7 @@
         <div class="thumbs" id="thumbs"></div>
       </div>
 
-      <div class="card">
+      <div class="card api-only">
         <div class="row-between">
           <span class="label">Reference model</span>
           <span class="hint">optional</span>
@@ -81,7 +82,25 @@
         <span class="chev">›</span>
       </button>
 
-      <button class="btn primary big" id="generateBtn">
+      <div class="card app-card app-only" id="appCard">
+        <div class="row-between">
+          <span class="label">Design in the Claude app</span>
+          <span class="conn" id="connDesign"><i></i><span>Not connected</span></span>
+        </div>
+        <ol class="howto">
+          <li>Describe the part above, then click <b>Copy request</b>.</li>
+          <li>Paste it into Claude Desktop or Claude Code. Attach photos there if you have any.</li>
+          <li>Claude builds the part here in Fusion. The <b>Part</b> and <b>Print</b> tabs update by themselves.</li>
+        </ol>
+        <label class="check"><input type="checkbox" id="useSelection"> Use the model I selected in Fusion as a reference</label>
+        <button class="btn primary big" id="copyRequestBtn">
+          <svg viewBox="0 0 24 24" class="ico"><path d="M8 8V5a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-3M5 8h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+          Copy request for Claude
+        </button>
+        <button class="linkish" id="appSetupLink">Not set up yet? Connect the Claude app in Settings</button>
+      </div>
+
+      <button class="btn primary big api-only" id="generateBtn">
         <svg viewBox="0 0 24 24" class="ico"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8Zm6 11 .9 2.1 2.1.9-2.1.9L18 20l-.9-2.1L15 17l2.1-.9Z" fill="currentColor"/></svg>
         Generate part
       </button>
@@ -134,7 +153,8 @@
           <span class="label">Change it</span>
           <textarea id="refine" rows="3" placeholder="Make it 10 mm taller and add a slot for a USB-C cable on the back…"></textarea>
           <div class="chips" id="refineChips"></div>
-          <button class="btn primary" id="refineBtn">Apply change with AI</button>
+          <button class="btn primary api-only" id="refineBtn">Apply change with AI</button>
+          <button class="btn primary app-only" id="copyRefineBtn">Copy change for Claude</button>
         </div>
 
         <details class="card">
@@ -162,7 +182,8 @@
         <div class="card">
           <span class="label">Checks</span>
           <ul class="checks" id="checks"></ul>
-          <button class="btn primary" id="fixBtn">Fix issues with AI</button>
+          <button class="btn primary api-only" id="fixBtn">Fix issues with AI</button>
+          <button class="btn primary app-only" id="copyFixBtn">Copy fixes for Claude</button>
         </div>
 
         <div class="card">
@@ -190,6 +211,40 @@
     <!-- ============================= SETTINGS ============================= -->
     <section class="view" id="view-settings">
       <div class="card">
+        <span class="label">AI engine</span>
+        <div class="seg" id="engine">
+          <button data-value="claude_app">Claude app · subscription</button>
+          <button data-value="api">Anthropic API · key</button>
+        </div>
+        <div class="hint" id="engineHint"></div>
+      </div>
+
+      <div class="card app-only" id="mcpCard">
+        <div class="row-between">
+          <span class="label">Connect the Claude app</span>
+          <span class="conn" id="connSettings"><i></i><span>–</span></span>
+        </div>
+        <div class="mcp-status" id="mcpStatus"></div>
+        <div class="step">
+          <b>Claude Desktop</b>
+          <p>Installs a small extension in Claude Desktop that talks to this add-in. Click it, then confirm <b>Install</b> in Claude Desktop.</p>
+          <button class="btn primary" id="installDesktopBtn">Install in Claude Desktop</button>
+        </div>
+        <div class="step">
+          <b>Claude Code</b>
+          <p>Run this once in a terminal:</p>
+          <div class="code-row"><code id="ccCmd"></code><button class="btn ghost small" id="copyCcBtn">Copy</button></div>
+        </div>
+        <details class="sub">
+          <summary>Manual setup for Claude Desktop</summary>
+          <p class="hint">In Claude Desktop open <b>Settings → Developer → Edit Config</b>, merge this into <code>claude_desktop_config.json</code>, and restart Claude Desktop. It needs Python 3 on your computer.</p>
+          <pre class="log" id="desktopSnippet"></pre>
+          <button class="btn ghost small" id="copySnippetBtn">Copy</button>
+        </details>
+        <label class="toggle"><input type="checkbox" id="mcpEnabled"><span></span>Allow the Claude app to control Fusion</label>
+      </div>
+
+      <div class="card api-only">
         <span class="label">Anthropic API</span>
         <div class="field">
           <label for="apiKey">API key</label>

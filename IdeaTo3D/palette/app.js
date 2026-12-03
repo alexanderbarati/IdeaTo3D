@@ -63,6 +63,7 @@
     if (action === "deps") return showDeps(data);
     if (action === "update") return showUpdate(data);
     if (action === "update_check") return showUpdateCheck(data);
+    if (action === "mcp") return showMcp(data);
   }
 
   // ------------------------------------------------------------------- tabs
@@ -363,7 +364,7 @@
     $("#checkUpdates").checked = s.check_updates !== false;
     const pill = $("#keyPill");
     pill.textContent = s.has_key ? "API key " + s.key_hint : "No API key";
-    pill.className = "pill " + (s.has_key ? "ok" : "bad");
+    pill.classList.toggle("ok", !!s.has_key); pill.classList.toggle("bad", !s.has_key);
     $("#keyHint").textContent = s.key_from_env ? "Using ANTHROPIC_API_KEY from the environment." :
       s.has_key ? "Saved key " + s.key_hint + ". Paste a new one to replace it." : "Get a key at console.anthropic.com. Stored in ~/.idea_to_3d/settings.json.";
     const printer = state.printers[p.printer];
@@ -522,6 +523,104 @@
   ["#updRepo", "#updBranch", "#updToken"].forEach((id) => $(id).addEventListener("change", saveSource));
   $("#checkUpdates").addEventListener("change", () => save({ check_updates: $("#checkUpdates").checked }));
 
+
+  // --------------------------------------------------------- Claude app mode
+  function setEngine(engine) {
+    state.engine = engine === "api" ? "api" : "claude_app";
+    document.body.classList.toggle("engine-app", state.engine === "claude_app");
+    document.body.classList.toggle("engine-api", state.engine === "api");
+    $$("#engine button").forEach((b) => b.classList.toggle("on", b.dataset.value === state.engine));
+    $("#engineHint").textContent = state.engine === "claude_app"
+      ? "Claude Desktop or Claude Code designs the part through this add-in. It uses your Claude subscription, so no API key is needed."
+      : "The add-in calls the Anthropic API directly. Needs an API key and is billed per use.";
+  }
+  $$("#engine button").forEach((b) => b.addEventListener("click", () => { setEngine(b.dataset.value); save({ engine: state.engine }); }));
+
+  function copyText(text, label) {
+    const done = () => toast((label || "Copied") + ". Paste it into Claude.", "success");
+    const fallback = () => {
+      const ta = el("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      let ok = false;
+      try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+      document.body.removeChild(ta);
+      if (ok) done(); else toast("Could not copy. Select the text and copy it by hand.", "error");
+    };
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, fallback);
+      else fallback();
+    } catch (e) { fallback(); }
+  }
+
+  function showMcp(m) {
+    if (!m) return;
+    state.mcp = m;
+    const connected = !!m.client;
+    const text = !m.enabled ? "Turned off" : m.error ? "Server error" : connected ? "Connected · " + m.client : "Waiting for Claude";
+    ["#connDesign", "#connSettings", "#appPill"].forEach((id) => {
+      const n = $(id);
+      n.classList.toggle("on", m.enabled && m.running && connected);
+      n.classList.toggle("err", !!m.error);
+      n.querySelector("span").textContent = id === "#appPill" ? (connected ? "Claude app" : "Claude app · waiting") : text;
+    });
+    const st = $("#mcpStatus");
+    st.className = "mcp-status" + (m.error ? " err" : "");
+    st.textContent = m.error ? m.error :
+      !m.enabled ? "The local server is off. Turn on “Allow the Claude app to control Fusion” below." :
+      "Local server running on 127.0.0.1:" + m.port + (m.last_tool ? " · last action: " + m.last_tool.replace(/_/g, " ") : "") + ".";
+    $("#ccCmd").textContent = m.claude_code || "";
+    $("#desktopSnippet").textContent = m.desktop_snippet || "";
+    $("#mcpEnabled").checked = !!m.enabled;
+  }
+
+  function requestText() {
+    const desc = $("#prompt").value.trim();
+    const prof = (state.settings || {}).profile || {};
+    const lines = [
+      "Use the Idea to 3D tools for Autodesk Fusion to design this as a parametric, 3D-print-ready part:",
+      "",
+      desc || "(describe the part here, or use the attached photos)",
+    ];
+    if ($("#useSelection").checked) lines.push("", "Use the model I have selected in Fusion as the reference (get_reference_from_selection).");
+    const printer = [prof.process === "SLA" ? "resin" : prof.material, prof.process === "SLA" ? "" : prof.nozzle + " mm nozzle"].filter(Boolean).join(", ");
+    lines.push("", "Printer: " + printer + ". Check the printability report and fix any failed checks before you finish.");
+    return lines.join("\n");
+  }
+  $("#copyRequestBtn").addEventListener("click", () => {
+    if (!$("#prompt").value.trim()) toast("Tip: describe the part first. Copying a template anyway.", "");
+    copyText(requestText(), "Request copied");
+  });
+  $("#copyRefineBtn").addEventListener("click", () => {
+    const change = $("#refine").value.trim();
+    if (!change) return toast("Describe the change first.", "error");
+    const name = state.report && state.report.plan ? state.report.plan.name : "the current part";
+    copyText("In Fusion, change " + name + " with the Idea to 3D tools: " + change +
+      "\nUse set_parameters for simple dimension changes, otherwise rebuild with build_part, keeping parameter names stable.", "Change copied");
+  });
+  $("#copyFixBtn").addEventListener("click", () => {
+    const issues = ((state.report || {}).checks || []).filter((c) => c.status !== "pass");
+    const failed = ((state.report || {}).features || []).filter((f) => f.status === "error");
+    const lines = ["In Fusion, fix these problems of the current part with the Idea to 3D tools, then check printability again:"];
+    issues.forEach((c) => lines.push("- [" + c.status + "] " + c.rule + ": " + c.detail));
+    failed.forEach((f) => lines.push("- [fail] feature " + f.id + " did not build: " + f.message));
+    copyText(lines.join("\n"), "Fixes copied");
+  });
+  $("#appSetupLink").addEventListener("click", () => { showTab("settings"); $("#mcpCard").scrollIntoView({ behavior: "smooth" }); });
+  $("#installDesktopBtn").addEventListener("click", () => {
+    call("mcp_install_desktop").then((r) => {
+      if (r.opened) toast("Claude Desktop should open now. Click Install there.", "success");
+      else toast("Saved " + r.path + ". Double-click it to install in Claude Desktop.", "success");
+    }).catch((e) => toast(e.message, "error"));
+  });
+  $("#copyCcBtn").addEventListener("click", () => copyText($("#ccCmd").textContent, "Command copied"));
+  $("#copySnippetBtn").addEventListener("click", () => copyText($("#desktopSnippet").textContent, "Config copied"));
+  $("#mcpEnabled").addEventListener("change", () => call("mcp_enable", { enabled: $("#mcpEnabled").checked }).then((r) => showMcp(r.mcp)).catch((e) => toast(e.message, "error")));
+  setInterval(() => { if (state.engine === "claude_app" && !document.hidden) call("mcp_info").then((r) => showMcp(r.mcp)).catch(() => {}); }, 5000);
+
   // -------------------------------------------------------------------- init
   function init(res) {
     state.printers = res.printers || {};
@@ -535,9 +634,11 @@
     if (res.maintenance === "update") setTask("update", { busy: true, percent: 50, step: "Updating…" });
     if (res.reference) showReference(res.reference);
     if (res.report) showResult(res.report);
-    if (!res.settings || !res.settings.has_key) showTab("settings");
-    if (!res.sdk) showTab("settings");
-    if (res.settings && res.settings.has_key && res.sdk && !res.report) showTab("design");
+    setEngine((res.settings || {}).engine);
+    showMcp(res.mcp);
+    if (state.engine === "api" && (!res.settings || !res.settings.has_key || !res.sdk)) showTab("settings");
+    else if (state.engine === "claude_app" && res.mcp && !res.mcp.client && !res.report) showTab("settings");
+    else if (!res.report) showTab("design");
   }
 
   function boot(tries) {
@@ -557,14 +658,15 @@
     plan: null,
     settings: {
       model: "claude-opus-5-5", effort: "high", replace_previous: true, auto_fix: false,
-      has_key: true, key_hint: "…demo", key_from_env: false, check_updates: true,
+      has_key: true, key_hint: "…demo", key_from_env: false, check_updates: true, engine: "claude_app",
       update_source: { repo: "alexanderbarati/IdeaTo3D", branch: "main", has_token: false },
       profile: { process: "FDM", printer: "bambu_x1", material: "PLA", nozzle: 0.4, layer_height: 0.2, max_overhang_deg: 45 },
     },
     init() {
       $("#modelLabel").textContent = "Demo mode · open in Fusion to build parts";
       return Promise.resolve({
-        settings: this.settings, sdk: false, reference: null, report: null, version: "0.2.0",
+        settings: this.settings, sdk: false, reference: null, report: null, version: "0.4.0",
+        mcp: this.mcp,
         printers: {
           bambu_x1: { label: "Bambu Lab X1 / P1 / A1", volume: [256, 256, 256] },
           prusa_mk4: { label: "Prusa MK4", volume: [250, 210, 220] },
@@ -575,7 +677,16 @@
         models: [["claude-opus-5-5", "Opus 5.5 · best"], ["claude-sonnet-5-5", "Sonnet 5.5 · faster"]],
       });
     },
+    mcp: { enabled: true, running: true, port: 7811, error: null, client: null, last_tool: null,
+           claude_code: 'claude mcp add --transport http --scope user fusion http://127.0.0.1:7811/mcp --header "Authorization: Bearer demo-token"',
+           desktop_snippet: JSON.stringify({ mcpServers: { fusion: { command: "/usr/bin/python3", args: ["/Users/you/…/IdeaTo3D/mcp/bridge.py"] } } }, null, 2) },
     call(action, data) {
+      if (action === "mcp_info") return Promise.resolve({ mcp: this.mcp });
+      if (action === "mcp_enable") { this.mcp.enabled = data.enabled; return Promise.resolve({ mcp: this.mcp }); }
+      if (action === "mcp_install_desktop") {
+        setTimeout(() => { this.mcp.client = "claude-ai"; this.mcp.last_tool = "build_part"; showMcp(this.mcp); showResult(DEMO_REPORT); }, 1500);
+        return Promise.resolve({ opened: true, path: "~/.idea_to_3d/IdeaTo3D-Fusion.mcpb" });
+      }
       if (action === "save_settings") {
         Object.assign(this.settings, data);
         if (data.profile) this.settings.profile = Object.assign({}, this.settings.profile, data.profile);

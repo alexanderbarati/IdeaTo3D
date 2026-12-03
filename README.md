@@ -51,6 +51,39 @@ python3 -m pip install --target "<path to>/IdeaTo3D/lib" --only-binary=:all: \
 Restart the add-in afterwards.
 </details>
 
+## Use it with your Claude subscription (no API key)
+
+By default the add-in runs in **Claude app** mode. A small MCP server inside the add-in lets **Claude Desktop** or **Claude Code** design parts in Fusion on your normal Claude plan, so you don't need an API key or pay per request. The server listens on `127.0.0.1` only and requires a token from `~/.idea_to_3d/mcp.json`.
+
+**Connect Claude Desktop (macOS or Windows)**
+1. In Fusion, open the Idea to 3D panel and go to **Settings → Connect the Claude app**.
+2. Click **Install in Claude Desktop**. Claude Desktop opens the extension (`IdeaTo3D-Fusion.mcpb`); click **Install**. If it doesn't open, double-click `~/.idea_to_3d/IdeaTo3D-Fusion.mcpb`.
+3. In a Claude Desktop chat, open the tools menu and check that **Idea to 3D for Autodesk Fusion** is enabled.
+
+Fusion must be open with the add-in running whenever you ask Claude to design something. When the panel shows **Connected**, you're set.
+
+**Connect Claude Code.** Copy the command from the same Settings card and run it once in a terminal. It looks like this:
+
+```bash
+claude mcp add --transport http --scope user fusion http://127.0.0.1:7811/mcp --header "Authorization: Bearer <token>"
+```
+
+**Manual Claude Desktop setup.** This needs Python 3. Paste the snippet from **Settings → Manual setup** into **Claude Desktop → Settings → Developer → Edit Config** and restart Claude Desktop. The snippet runs `IdeaTo3D/mcp/bridge.py`.
+
+**Designing.** Write your idea in the **Design** tab and click **Copy request for Claude**, then paste it into Claude (attach photos there). Or just ask Claude: *"Design a wall hook for headphones in Fusion"*. Claude reads the design rules, builds the part, looks at it, checks printability and fixes issues. The panel's **Part** and **Print** tabs update live. **Copy change for Claude** and **Copy fixes for Claude** do the same for changes and failed checks.
+
+| Tool | What Claude can do |
+|---|---|
+| `get_design_rules` | Read the feature-plan format, design and printing rules, and your printer profile |
+| `build_part` | Build a parametric feature plan as an editable Fusion timeline and get the printability report |
+| `set_parameters` | Change user parameters (Fusion recomputes) |
+| `get_current_part` / `check_printability` | Read the current plan, parameters and checks |
+| `capture_view` | See the model (iso, front, top, right) |
+| `get_reference_from_selection` | Use the body you selected in Fusion as a reference |
+| `export_part` | Save STL, 3MF or STEP to `~/Documents/IdeaTo3D` |
+
+To use the API instead, switch **Settings → AI engine** to **Anthropic API**. The **Install the Anthropic SDK** and **API key** steps above are only needed for API mode.
+
 ## Use
 
 1. **Design tab.** Describe the part. Optionally add photos, or a reference model with **Use selection** or **Import file…**. Check the printer and material line, then click **Generate part** (or press Ctrl/⌘+Enter). The progress card shows Claude's reasoning summary while it designs.

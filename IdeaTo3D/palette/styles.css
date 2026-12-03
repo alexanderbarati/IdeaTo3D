@@ -315,3 +315,25 @@ details.sub > .field, details.sub > .grid2, details.sub > .hint, details.sub > .
 .brand > div { min-width: 0; }
 .brand-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pill { white-space: nowrap; flex: none; }
+
+/* ----- engine modes / Claude app ---------------------------------------- */
+body.engine-app .api-only, body.engine-api .app-only { display: none !important; }
+.conn { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); }
+.conn i, .conn-pill i { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); display: inline-block; }
+.conn.on i, .conn-pill.on i { background: var(--ok); box-shadow: 0 0 0 3px #3fbf7f33; }
+.conn.err i, .conn-pill.err i { background: var(--fail); }
+.conn-pill { display: inline-flex; align-items: center; gap: 6px; }
+.conn-pill.on { color: var(--ok); border-color: #3fbf7f55; }
+.howto { margin: 0; padding-left: 18px; color: var(--muted); display: flex; flex-direction: column; gap: 3px; }
+.howto b, .step b { color: var(--text); }
+.check { display: flex; align-items: center; gap: 8px; color: var(--muted); cursor: pointer; }
+.check input { accent-color: var(--accent); }
+.step { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-radius: 8px; background: var(--panel-2); border: 1px solid var(--line); }
+.step p { margin: 0; color: var(--muted); font-size: 12px; }
+.step .btn { align-self: flex-start; }
+.code-row { display: flex; gap: 6px; align-items: center; }
+.code-row code { flex: 1; min-width: 0; font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--text);
+  background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; white-space: nowrap; overflow-x: auto; }
+.mcp-status { font-size: 12.5px; color: var(--muted); }
+.mcp-status.err { color: var(--fail); }
+.seg button { font-size: 12px; }

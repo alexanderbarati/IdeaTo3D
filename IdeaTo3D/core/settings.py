@@ -15,6 +15,8 @@ DEFAULTS = {
     "replace_previous": True,
     "auto_fix": False,
     "check_updates": True,
+    "engine": "claude_app",
+    "mcp_enabled": True,
     "last_update_check": 0,
     "update_source": {"repo": "alexanderbarati/IdeaTo3D", "branch": "main", "token": ""},
     "profile": default_profile(),
