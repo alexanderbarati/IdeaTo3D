@@ -57,8 +57,8 @@ def test_install_streams_progress(tmp_path):
     installer.subprocess.Popen = lambda cmd, **kw: orig_popen(patch(cmd), **kw)
     installer.subprocess.run = lambda cmd, **kw: orig_run(patch(cmd), **kw)
     try:
-        installer.install(lambda pct, step, line: events.append((pct, step, line)),
-                          python="python", lib_dir=str(tmp_path / "lib"))
+        installer.install_with_pip(lambda pct, step, line: events.append((pct, step, line)),
+                                   python="python", lib_dir=str(tmp_path / "lib"))
     finally:
         installer.subprocess.Popen, installer.subprocess.run = orig_popen, orig_run
     assert events[-1][0] == 100
@@ -74,9 +74,28 @@ def test_install_reports_pip_failure(tmp_path):
     installer.subprocess.run = lambda cmd, **kw: orig_run([sys.executable, str(fake)] + cmd[1:], **kw)
     try:
         with pytest.raises(RuntimeError, match="No matching distribution"):
-            installer.install(lambda *a: None, python="python", lib_dir=str(tmp_path / "lib"))
+            installer.install_with_pip(lambda *a: None, python="python", lib_dir=str(tmp_path / "lib"))
     finally:
         installer.subprocess.Popen, installer.subprocess.run = orig_popen, orig_run
+
+
+def test_pip_fallback_never_hangs(tmp_path):
+    """A Python that stops printing (like the macOS hang) is killed by the watchdog."""
+    fake = tmp_path / "hangpy.py"
+    fake.write_text("import sys, time\nif '--version' in sys.argv: print('pip'); sys.exit(0)\n"
+                    "print('Collecting anthropic', flush=True); time.sleep(60)\n")
+    orig_popen, orig_run = installer.subprocess.Popen, installer.subprocess.run
+    installer.subprocess.Popen = lambda cmd, **kw: orig_popen([sys.executable, str(fake)] + cmd[1:], **kw)
+    installer.subprocess.run = lambda cmd, **kw: orig_run([sys.executable, str(fake)] + cmd[1:], **kw)
+    try:
+        with pytest.raises(RuntimeError, match="no output"):
+            installer.install_with_pip(lambda *a: None, python="python", lib_dir=str(tmp_path / "lib"), idle_timeout=2)
+    finally:
+        installer.subprocess.Popen, installer.subprocess.run = orig_popen, orig_run
+
+
+def test_requirements_file():
+    assert any(r.startswith("anthropic") for r in installer.requirements())
 
 
 # ------------------------------------------------------------------ updater

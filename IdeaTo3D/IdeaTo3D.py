@@ -176,8 +176,10 @@ def _install_deps():
 
     def worker():
         try:
-            installer.install(_progress_cb("deps_progress"))
-            _fire("deps", 0, ok=True, message="Dependencies installed. The add-in is ready.")
+            res = installer.install(_progress_cb("deps_progress")) or {}
+            msg = ("Dependencies installed. Restart Fusion to finish." if res.get("restart_needed")
+                   else "Dependencies installed. The add-in is ready.")
+            _fire("deps", 0, ok=True, message=msg)
         except Exception as exc:
             _fire("deps", 0, ok=False, message=str(exc))
 
@@ -537,6 +539,11 @@ def run(context):
         _app = adsk.core.Application.get()
         _ui = _app.userInterface
         _settings = settings_store.load()
+        try:
+            from .core import wheels
+            wheels.activate_pending(installer.LIB_DIR)  # finish an install that needed a restart
+        except Exception:
+            _log(traceback.format_exc())
 
         _event = _app.registerCustomEvent(EVENT_ID)
         on_worker = WorkerEventHandler()

@@ -29,7 +29,7 @@ Describe a product, drop in a photo or sketch, or point at a model you already h
    - Windows: `%APPDATA%\Autodesk\Autodesk Fusion 360\API\AddIns\`
    - macOS: `~/Library/Application Support/Autodesk/Autodesk Fusion 360/API/AddIns/`
 3. **Run it.** Select **IdeaTo3D** and click **Run**. Tick **Run on Startup** if you want it every time. An **Idea to 3D** button appears under **Utilities → Add-Ins** and in the **Create** menu of the Design workspace.
-4. **Install the Anthropic SDK** for Fusion's built-in Python. In the palette, open **Settings** (gear icon) and click **Install dependencies**. This runs `pip install --target IdeaTo3D/lib -r requirements.txt` with Fusion's own Python, so the binary wheels match. A progress bar shows each package as it is resolved, downloaded and installed, and **Show details** displays the live pip output. It takes about a minute.
+4. **Install the Anthropic SDK** for Fusion's built-in Python. In the panel, open **Settings** (gear icon) and click **Install dependencies**. The add-in downloads the right wheels for your Python version and platform straight from PyPI and unpacks them into `IdeaTo3D/lib`. It does this inside Fusion, without pip or a separate Python process. A progress bar shows each package, and **Show details** lists what was installed. It takes a few seconds. pip is only used as a fallback, with timeouts.
 5. **Add your API key.** Create a key at [console.anthropic.com](https://console.anthropic.com/), paste it into **Settings → API key**, and click **Save**. It is stored in `~/.idea_to_3d/settings.json`, readable only by your user. You can also set the `ANTHROPIC_API_KEY` environment variable before starting Fusion.
 
 <details>
@@ -41,10 +41,11 @@ Find Fusion's Python. In Fusion, open **File → View → Show Text Commands**, 
 import sys; print(sys.executable, sys.version)
 ```
 
-Then, in a terminal, use that interpreter (or a Python of the **same minor version**) to install into the add-in's `lib` folder:
+Then, in a terminal, use any Python 3 with pip to download wheels that match Fusion's Python version and your platform into the add-in's `lib` folder. In this example Fusion runs Python 3.12 on an Apple Silicon Mac; use `macosx_10_12_x86_64` on an Intel Mac and `win_amd64` on Windows:
 
 ```bash
-"<path to Fusion python>" -m pip install --upgrade --target "<path to>/IdeaTo3D/lib" anthropic
+python3 -m pip install --target "<path to>/IdeaTo3D/lib" --only-binary=:all: \
+  --python-version 3.12 --platform macosx_11_0_arm64 --platform any anthropic
 ```
 
 Restart the add-in afterwards.

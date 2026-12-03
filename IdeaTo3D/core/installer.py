@@ -79,49 +79,99 @@ def python_exe():
     raise RuntimeError("Could not find Fusion's Python executable (sys.prefix = {}).".format(sys.prefix))
 
 
-def _requirements():
+def requirements():
+    """Requirement strings from requirements.txt (comments and blanks skipped)."""
+    reqs = []
     if os.path.isfile(REQUIREMENTS):
-        return ["-r", REQUIREMENTS]
-    return ["anthropic"]
+        with open(REQUIREMENTS, "r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.split("#", 1)[0].strip()
+                if line and not line.startswith("-"):
+                    reqs.append(line)
+    return reqs or ["anthropic"]
 
 
-def install(on_progress, cancelled=None, python=None, lib_dir=LIB_DIR):
-    """Install requirements into lib_dir. on_progress(percent, step, log_line)."""
+def install(on_progress, cancelled=None, lib_dir=LIB_DIR, use_pip=False):
+    """Install requirements into lib_dir. on_progress(percent, step, log_line).
+
+    The built-in wheel installer runs inside this process and needs no pip.
+    pip (with timeouts) is only used when the built-in installer can't find
+    a suitable wheel, or when use_pip is set.
+    """
+    from . import wheels
+
+    if not use_pip:
+        try:
+            return wheels.install(requirements(), lib_dir, on_progress)
+        except wheels.WheelError as exc:
+            if "No compatible wheel" not in str(exc):
+                raise RuntimeError(str(exc))
+            on_progress(10, "Trying pip instead…", "Built-in installer: {}".format(exc))
+    return install_with_pip(on_progress, cancelled, lib_dir=lib_dir)
+
+
+def _clean_env():
+    env = dict(os.environ)
+    for k in ("PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__"):
+        env.pop(k, None)
+    env["PIP_NO_INPUT"] = "1"
+    env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
+    return env
+
+
+def install_with_pip(on_progress, cancelled=None, python=None, lib_dir=LIB_DIR, idle_timeout=120, total_timeout=900):
+    """Fallback: run pip with Fusion's Python. Never waits forever."""
+    import threading
+    import time
+
     py = python or python_exe()
     flags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
     os.makedirs(lib_dir, exist_ok=True)
+    kw = dict(stdin=subprocess.DEVNULL, env=_clean_env(), creationflags=flags)
 
-    on_progress(2, "Checking pip…", "")
-    check = subprocess.run([py, "-m", "pip", "--version"], capture_output=True, text=True, creationflags=flags)
+    on_progress(4, "Checking pip…", py)
+    try:
+        check = subprocess.run([py, "-m", "pip", "--version"], capture_output=True, text=True, timeout=30, **kw)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("Fusion's Python ({}) did not respond within 30 s, so pip can't be used here.".format(py))
     if check.returncode != 0:
-        on_progress(4, "Setting up pip (first time only)…", "")
-        boot = subprocess.run([py, "-m", "ensurepip", "--upgrade"], capture_output=True, text=True, creationflags=flags)
-        if boot.returncode != 0:
-            raise RuntimeError("Could not set up pip: " + (boot.stderr or boot.stdout)[-800:])
+        raise RuntimeError("pip is not available in Fusion's Python ({}):\n{}".format(py, (check.stderr or check.stdout)[-600:]))
 
-    cmd = [py, "-m", "pip", "install", "--upgrade", "--no-input", "--disable-pip-version-check",
-           "--progress-bar", "off", "--target", lib_dir] + _requirements()
+    cmd = [py, "-m", "pip", "install", "--upgrade", "--only-binary=:all:", "--progress-bar", "off",
+           "--target", lib_dir] + requirements()
     parser = ProgressParser()
     on_progress(parser.percent, parser.step, " ".join(cmd[2:]))
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                            bufsize=1, creationflags=flags)
-    tail = []
-    try:
-        for raw in proc.stdout:
-            line = raw.rstrip()
-            if not line:
-                continue
-            tail = (tail + [line])[-25:]
-            if cancelled and cancelled():
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, **kw)
+    state = {"last": time.time(), "start": time.time(), "killed": None}
+
+    def watchdog():
+        while proc.poll() is None:
+            now = time.time()
+            if now - state["last"] > idle_timeout:
+                state["killed"] = "no output for {} s".format(idle_timeout)
+            elif now - state["start"] > total_timeout:
+                state["killed"] = "took longer than {} s".format(total_timeout)
+            elif cancelled and cancelled():
+                state["killed"] = "cancelled"
+            if state["killed"]:
                 proc.kill()
-                raise RuntimeError("Cancelled.")
-            update = parser.feed(line)
-            if update:
-                on_progress(update[0], update[1], line)
-            else:
-                on_progress(parser.percent, parser.step, line)
-    finally:
-        code = proc.wait()
+                return
+            time.sleep(1)
+
+    threading.Thread(target=watchdog, daemon=True).start()
+    tail = []
+    for raw in proc.stdout:
+        state["last"] = time.time()
+        line = raw.rstrip()
+        if not line:
+            continue
+        tail = (tail + [line])[-25:]
+        update = parser.feed(line)
+        on_progress(update[0] if update else parser.percent, update[1] if update else parser.step, line)
+    code = proc.wait()
+    if state["killed"]:
+        raise RuntimeError("pip was stopped: {}.".format(state["killed"]))
     if code != 0:
         raise RuntimeError("pip failed (exit {}):\n{}".format(code, "\n".join(tail[-12:])))
-    on_progress(100, parser.step if parser.percent == 100 else "Done", "")
+    on_progress(100, "Installed", "")
+    return {"packages": [], "restart_needed": False}

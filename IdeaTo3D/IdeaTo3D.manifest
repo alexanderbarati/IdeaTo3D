@@ -6,7 +6,7 @@
   "description": {
     "": "Idea to 3D: describe a product, add photos or a reference model, and AI builds a parametric, print-ready part in your timeline."
   },
-  "version": "0.2.0",
+  "version": "0.3.0",
   "runOnStartup": true,
   "supportedOS": "windows|mac",
   "editEnabled": true
