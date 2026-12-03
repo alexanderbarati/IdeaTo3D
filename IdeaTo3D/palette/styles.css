@@ -326,8 +326,8 @@ body.engine-app .api-only, body.engine-api .app-only { display: none !important;
 .conn-pill.on { color: var(--ok); border-color: #3fbf7f55; }
 .howto { margin: 0; padding-left: 18px; color: var(--muted); display: flex; flex-direction: column; gap: 3px; }
 .howto b, .step b { color: var(--text); }
-.check { display: flex; align-items: center; gap: 8px; color: var(--muted); cursor: pointer; }
-.check input { accent-color: var(--accent); }
+.checkline { display: flex; align-items: center; gap: 8px; color: var(--muted); cursor: pointer; }
+.checkline input { accent-color: var(--accent); }
 .step { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-radius: 8px; background: var(--panel-2); border: 1px solid var(--line); }
 .step p { margin: 0; color: var(--muted); font-size: 12px; }
 .step .btn { align-self: flex-start; }
@@ -337,3 +337,39 @@ body.engine-app .api-only, body.engine-api .app-only { display: none !important;
 .mcp-status { font-size: 12.5px; color: var(--muted); }
 .mcp-status.err { color: var(--fail); }
 .seg button { font-size: 12px; }
+
+/* ---- Send to Claude queue ---- */
+.requests { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.requests:empty { display: none; }
+.req { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: start; padding: 8px 10px;
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; }
+.req .rtext { min-width: 0; }
+.req .rtext b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.req .rtext p { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
+.req .rstate { font-size: 11px; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.req.pending .rstate { color: var(--warn); border-color: currentColor; }
+.req.working .rstate { color: var(--accent); border-color: currentColor; }
+.req.working .rstate::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%;
+  background: currentColor; animation: pulse 1.2s ease-in-out infinite; vertical-align: 1px; }
+.req.done .rstate { color: var(--ok); border-color: currentColor; }
+.req .icon-btn { margin-top: -2px; }
+@keyframes pulse { 50% { opacity: .25; } }
+
+/* ---- per-part print results ---- */
+.parts { display: flex; flex-direction: column; gap: 8px; }
+.part { border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); overflow: hidden; }
+.part > summary { list-style: none; display: grid; grid-template-columns: 34px 1fr auto; gap: 10px; align-items: center;
+  padding: 9px 10px; cursor: pointer; }
+.part > summary::-webkit-details-marker { display: none; }
+.part .pscore { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 12px;
+  border: 2px solid var(--faint); }
+.part.pass .pscore { border-color: var(--ok); color: var(--ok); }
+.part.warn .pscore { border-color: var(--warn); color: var(--warn); }
+.part.fail .pscore { border-color: var(--fail); color: var(--fail); }
+.part.skip { opacity: .65; }
+.part .pname { min-width: 0; }
+.part .pname b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.part .pname span { color: var(--muted); font-size: 12px; }
+.part .pchev { color: var(--muted); transition: transform .15s; }
+.part[open] .pchev { transform: rotate(90deg); }
+.part .checks { padding: 0 10px 8px; }

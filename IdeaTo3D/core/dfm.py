@@ -375,8 +375,11 @@ def mesh_report(coords_mm, indices, profile=None):
                              "Only {:.0f} mm² touches the bed. Add a flat base or use a brim.".format(cur["bed_area"])))
     else:
         checks.append(_check("Bed contact", "pass", "{:.0f} mm² flat contact with the bed.".format(cur["bed_area"])))
-    if best_name != "as modeled" and score(results[best_name]) < score(cur):
-        b = results[best_name]
+    b = results[best_name]
+    if best_name != "as modeled" and score(b)[0] < score(cur)[0]:
+        checks.append(_check("Orientation", "warn",
+                             "It only fits the printer when printed {} ({:.0f} × {:.0f} × {:.0f} mm).".format(best_name, *b["size"])))
+    elif best_name != "as modeled" and b["overhang_area"] < cur["overhang_area"] - 1.0 and score(b) < score(cur):
         checks.append(_check("Orientation", "warn",
                              "Printing it {} reduces overhangs from {:.0f} to {:.0f} mm² (bed contact {:.0f} mm²).".format(
                                  best_name, cur["overhang_area"], b["overhang_area"], b["bed_area"])))
@@ -402,3 +405,57 @@ def score_checks(checks):
         elif c["status"] == "warn":
             s -= 8
     return max(0, s)
+
+
+DENSITY = {"PLA": 1.24, "PETG": 1.27, "ABS": 1.04, "ASA": 1.07, "TPU": 1.21, "Nylon": 1.14, "Resin": 1.15}
+_RANK = {"pass": 0, "warn": 1, "fail": 2}
+
+
+def is_reference_name(name):
+    """Bodies named "REF ...", "REF_...", "ref-..." or containing "reference" are context, not printed."""
+    n = (name or "").strip()
+    return bool(re.match(r"(?i)ref(?:$|[\s_\-:.(\[])", n)) or "reference" in n.lower()
+
+
+def parts_report(parts, profile=None):
+    """Check every printable part on its own.
+
+    parts: [{"name", "coords" (flat xyz mm), "indices", "reference"?: bool, "component"?: str}]
+    Returns {"parts": [...], "checks": [one summary per part], "stats": {...}, "score": int}.
+    """
+    prof = normalize_profile(profile)
+    density = DENSITY.get(prof["material"], 1.2)
+    out, summary = [], []
+    total_mass = total_vol = 0.0
+    for p in parts:
+        name = p.get("name") or "Body"
+        entry = {"name": name, "component": p.get("component", "")}
+        if p.get("reference") or is_reference_name(name):
+            entry.update({"reference": True, "status": "skip", "score": None, "checks": [],
+                          "stats": {}, "detail": "Reference body, not printed."})
+            out.append(entry)
+            continue
+        rep = mesh_report(p.get("coords") or [], p.get("indices") or [], prof)
+        stats = rep["stats"]
+        if stats:
+            stats["mass_g"] = stats["volume_mm3"] / 1000.0 * density
+            total_mass += stats["mass_g"]
+            total_vol += stats["volume_mm3"]
+        worst = max((c["status"] for c in rep["checks"]), key=lambda s: _RANK.get(s, 0), default="pass")
+        problems = [c for c in rep["checks"] if c["status"] != "pass"]
+        if problems:
+            detail = "; ".join("{}: {}".format(c["rule"], c["detail"]) for c in problems)
+        else:
+            size = stats.get("size_mm") or [0, 0, 0]
+            detail = "Prints as is ({:.0f} × {:.0f} × {:.0f} mm).".format(*size)
+        entry.update({"reference": False, "status": worst, "score": score_checks(rep["checks"]),
+                      "checks": rep["checks"], "stats": stats, "detail": detail})
+        out.append(entry)
+        summary.append(_check("Part: " + name, worst, detail))
+    printable = [e for e in out if not e["reference"]]
+    if not printable:
+        summary.append(_check("Geometry", "fail", "No printable solid body was found."))
+    scores = [e["score"] for e in printable]
+    stats = {"parts": len(printable), "reference_parts": len(out) - len(printable),
+             "volume_mm3": total_vol, "mass_g": total_mass}
+    return {"parts": out, "checks": summary, "stats": stats, "score": min(scores) if scores else 0}

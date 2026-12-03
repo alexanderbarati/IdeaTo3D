@@ -276,36 +276,57 @@ def _build_and_report(plan, info=None):
     return _report(plan, b.results, info)
 
 
-def _report(plan, feature_results=None, info=None):
+def _analyze_scope(scope, profile):
+    """Per-part printability for 'current_part', 'all_bodies' or 'selection'."""
+    from .fusion import analysis
+    if scope == "all_bodies":
+        design = _design()
+        if not design:
+            raise RuntimeError("Open a design first.")
+        return analysis.analyze_bodies(analysis.bodies_of_design(design), profile)
+    if scope == "selection":
+        found = analysis.bodies_of_selection(_ui)
+        if not found:
+            raise RuntimeError("Select one or more bodies or components in Fusion first.")
+        return analysis.analyze_bodies(found, profile)
+    return analysis.analyze(_occurrence(), profile)
+
+
+def _report(plan, feature_results=None, info=None, scope="current_part"):
     profile = _profile()
-    static = dfm.check_plan(plan, profile)
-    # Static build-volume/flat-base estimates are superseded by the real geometry.
+    if scope == "current_part" and _occurrence() is None and not plan:
+        scope = "all_bodies"
+    static = dfm.check_plan(plan, profile) if plan else []
+    # Static size/orientation estimates are superseded by the real per-part geometry.
     static = [c for c in static if c["rule"] not in ("Build volume",)]
-    geo = {"checks": [], "stats": {}}
-    occ = _occurrence()
-    if occ is not None:
-        try:
-            from .fusion import analysis
-            geo = analysis.analyze(occ, profile)
-        except Exception as exc:
-            _log(traceback.format_exc())
-            geo["checks"].append({"rule": "Geometry analysis", "status": "warn", "detail": str(exc)})
-    if feature_results is None:
+    geo = {"checks": [], "stats": {}, "parts": [], "score": 100}
+    try:
+        geo = _analyze_scope(scope, profile)
+    except Exception as exc:
+        _log(traceback.format_exc())
+        geo["checks"].append({"rule": "Geometry analysis", "status": "warn", "detail": str(exc)})
+    if scope != "current_part":
+        feature_results = []
+    elif feature_results is None:
         feature_results = (_state.get("report") or {}).get("features", [])
     failed = [f for f in feature_results if f["status"] == "error"]
-    checks = []
+    other = []
     if failed:
-        checks.append({"rule": "Timeline", "status": "fail",
-                       "detail": "{} of {} features failed to build.".format(len(failed), len(feature_results))})
+        other.append({"rule": "Timeline", "status": "fail",
+                      "detail": "{} of {} features failed to build.".format(len(failed), len(feature_results))})
     elif feature_results:
-        checks.append({"rule": "Timeline", "status": "pass",
-                       "detail": "All {} features built and are editable in the timeline.".format(len(feature_results))})
-    checks += geo["checks"] + [c for c in static if c["status"] != "pass" or c["rule"] in ("Parameter math", "Wall thickness")]
+        other.append({"rule": "Timeline", "status": "pass",
+                      "detail": "All {} features built and are editable in the timeline.".format(len(feature_results))})
+    other += [c for c in static if c["status"] != "pass" or c["rule"] in ("Parameter math", "Wall thickness")]
+    checks = other + geo["checks"]
+    score = min(geo.get("score", 100) if geo.get("parts") else dfm.score_checks(geo["checks"]), dfm.score_checks(other))
     report = {
         "plan": plan,
+        "scope": scope,
         "features": feature_results,
         "checks": checks,
-        "score": dfm.score_checks(checks),
+        "parts": geo.get("parts", []),
+        "score": score,
         "stats": geo.get("stats", {}),
         "parameters": _param_rows(plan),
         "info": info or (_state.get("report") or {}).get("info"),
@@ -330,6 +351,41 @@ def _report(plan, feature_results=None, info=None):
 _mcp = {"server": None, "error": None, "port": None, "client": None, "last_tool": None, "calls": {}}
 
 
+def _queue_changed():
+    try:
+        _app.fireCustomEvent(EVENT_ID, json.dumps({"kind": "queue", "job": 0}))
+    except Exception:
+        pass
+
+
+_queue = mcp_server.RequestQueue(_queue_changed)
+
+
+def _send_to_claude(kind, text, images):
+    """Queue a request from the panel for the Claude app to pick up."""
+    text = (text or "").strip()
+    context = None
+    if kind == "fix":
+        rep = _state.get("report")
+        if not rep:
+            raise RuntimeError("Run the print check first.")
+        context = {"current_part": _compact(rep)}
+        text = text or "Fix the failing print checks on every part, keep the design intent, and check again."
+    elif kind == "change":
+        if not _state.get("plan"):
+            raise RuntimeError("Build a part first, or send it as a new design.")
+        if not text:
+            raise RuntimeError("Describe the change first.")
+        context = {"current_part": _compact(_state.get("report")),
+                   "hint": "Call get_current_part for the full plan; use set_parameters for dimension-only changes."}
+    else:
+        if not text and not images:
+            raise RuntimeError("Describe the part or add a photo first.")
+        kind = "design"
+    item = _queue.add(kind, text, images or [], context)
+    return item["id"]
+
+
 def _mcp_executor(name, args):
     """Called on an HTTP thread: hand the call to Fusion's main thread and wait."""
     call_id = uuid.uuid4().hex
@@ -350,13 +406,42 @@ def _mcp_activity(event):
 def _compact(report):
     if not report:
         return {"part": None, "message": "No part has been built yet."}
+    parts = []
+    for p in report.get("parts", []):
+        if p.get("reference"):
+            parts.append({"name": p["name"], "status": "reference (not checked)"})
+            continue
+        st = p.get("stats") or {}
+        parts.append({
+            "name": p["name"], "status": p["status"], "score": p.get("score"),
+            "size_mm": [round(v, 1) for v in st.get("size_mm", [])], "mass_g": round(st.get("mass_g", 0), 1),
+            "problems": [{"rule": c["rule"], "status": c["status"], "detail": c["detail"]}
+                         for c in p.get("checks", []) if c["status"] != "pass"],
+        })
+    other = [{k: c[k] for k in ("rule", "status", "detail")} for c in report.get("checks", [])
+             if not c["rule"].startswith("Part: ")]
+    features = [{"id": f["id"], "status": f["status"], "message": f.get("message", "")} for f in report.get("features", [])]
+    failing = [p["name"] for p in parts if p.get("status") == "fail"]
+    failing += [c["rule"] for c in other if c["status"] == "fail"]
+    failing += ["feature " + f["id"] for f in features if f["status"] == "error"]
+    warning = [p["name"] for p in parts if p.get("status") == "warn"]
+    if failing:
+        nxt = ("Fix these now, without asking the user: {}. Use set_parameters for dimensions or build_part for "
+               "structural changes, then check again.").format(", ".join(failing))
+    elif warning:
+        nxt = ("Everything prints. Consider fixing the warnings on {} if it does not change the design intent, "
+               "then tell the user it is ready.").format(", ".join(warning))
+    else:
+        nxt = "All parts pass. Show the user with capture_view and offer export_part."
     return {
         "part": (report.get("plan") or {}).get("name"),
+        "scope": report.get("scope", "current_part"),
         "printability_score": report.get("score"),
-        "checks": [{k: c[k] for k in ("rule", "status", "detail")} for c in report.get("checks", [])],
-        "features": [{"id": f["id"], "status": f["status"], "message": f.get("message", "")} for f in report.get("features", [])],
-        "stats": report.get("stats", {}),
+        "parts": parts,
+        "checks": other,
+        "features": features,
         "parameters": [{"name": p["name"], "expression": p["expression"], "value": p["value"]} for p in report.get("parameters", [])],
+        "next_steps": nxt,
     }
 
 
@@ -430,9 +515,10 @@ def _mcp_tool(name, args):
             return tr({"part": None, "message": "No part has been built in this Fusion session yet."})
         return tr({"plan": _state["plan"], "report": _compact(_state.get("report"))})
     if name == "check_printability":
-        if not _state.get("plan"):
-            return tr("No part has been built yet.", is_error=True)
-        return tr(_compact(_report(_state["plan"])))
+        scope = args.get("scope") or "current_part"
+        if scope == "current_part" and not _state.get("plan"):
+            scope = "all_bodies"
+        return tr(_compact(_report(_state.get("plan"), scope=scope)))
     if name == "capture_view":
         return mcp_server.image_result(_capture(args.get("view") or "iso"), "Fusion viewport ({})".format(args.get("view") or "iso"))
     if name == "get_reference_from_selection":
@@ -480,7 +566,7 @@ def _start_mcp():
     try:
         cfg = mcp_server.load_config()
         mcp_server.write_tools_cache()
-        proto = mcp_server.Protocol(_mcp_executor, updater.local_version(), _mcp_activity)
+        proto = mcp_server.Protocol(_mcp_executor, updater.local_version(), _mcp_activity, _queue)
         _mcp["server"] = mcp_server.McpHttpServer(proto, int(cfg["port"]), cfg["token"]).start()
         _mcp["port"] = _mcp["server"].port
         _mcp["error"] = None
@@ -506,6 +592,7 @@ def _mcp_public():
         "error": _mcp.get("error"),
         "client": _mcp.get("client"),
         "last_tool": _mcp.get("last_tool"),
+        "queue": _queue.public(),
         "claude_code": mcp_server.claude_code_command(cfg),
         "desktop_snippet": mcp_server.desktop_config_snippet(mcp_package.BRIDGE_PY),
     }
@@ -545,6 +632,9 @@ class WorkerEventHandler(adsk.core.CustomEventHandler):
                 importlib.invalidate_caches()
                 _send("deps", {"busy": False, "ok": data.get("ok"), "message": data.get("message"),
                                "sdk": ai_client.sdk_available()})
+                return
+            if kind == "queue":
+                _send("queue", {"items": _queue.public()})
                 return
             if kind == "update_progress":
                 _send("update", {"busy": True, "percent": data.get("percent"), "step": data.get("step")})
@@ -697,8 +787,19 @@ class PaletteHTMLHandler(adsk.core.HTMLEventHandler):
                         up.expression = old_expr
                         result = {"ok": False, "error": "Fusion rejected '{}': {}".format(data["expression"], exc)}
             elif action == "analyze":
-                if _state.get("plan"):
-                    _report(_state["plan"])
+                scope = data.get("scope") or "current_part"
+                if scope == "current_part" and not _state.get("plan"):
+                    scope = "all_bodies"
+                _report(_state.get("plan"), scope=scope)
+            elif action == "copy_text":
+                result = {"ok": _copy_to_clipboard(data.get("text", ""))}
+            elif action == "send_to_claude":
+                rid = _send_to_claude(data.get("kind", "design"), data.get("text", ""), data.get("images") or [])
+                result = {"ok": True, "id": rid, "queue": _queue.public(),
+                          "connected": bool(_mcp.get("client")), "running": _mcp.get("server") is not None}
+            elif action == "cancel_request":
+                _queue.cancel(data.get("id", ""))
+                result = {"queue": _queue.public()}
             elif action == "rebuild":
                 if _state.get("plan"):
                     _build_and_report(_state["plan"], (_state.get("report") or {}).get("info"))
@@ -719,6 +820,22 @@ class PaletteHTMLHandler(adsk.core.HTMLEventHandler):
                 args.returnData = json.dumps({"ok": False, "error": str(exc)})
             except Exception:
                 pass
+
+
+def _copy_to_clipboard(text):
+    """The palette webview can't reach the clipboard on macOS, so copy from Python."""
+    import subprocess
+    try:
+        if os.name == "nt":
+            subprocess.run(["clip"], input=text.encode("utf-16-le"), check=True, timeout=10,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        else:
+            subprocess.run(["pbcopy"], input=text.encode("utf-8"), check=True, timeout=10,
+                           env=dict(os.environ, LANG="en_US.UTF-8"))
+        return True
+    except Exception:
+        _log(traceback.format_exc())
+        return False
 
 
 def _ref_public():

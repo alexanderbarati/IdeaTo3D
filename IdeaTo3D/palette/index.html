@@ -44,7 +44,7 @@
         <div class="chips" id="examples"></div>
       </div>
 
-      <div class="card api-only">
+      <div class="card">
         <div class="row-between">
           <span class="label">Photos or sketches</span>
           <span class="hint">optional · up to 4</span>
@@ -88,15 +88,20 @@
           <span class="conn" id="connDesign"><i></i><span>Not connected</span></span>
         </div>
         <ol class="howto">
-          <li>Describe the part above, then click <b>Copy request</b>.</li>
-          <li>Paste it into Claude Desktop or Claude Code. Attach photos there if you have any.</li>
-          <li>Claude builds the part here in Fusion. The <b>Part</b> and <b>Print</b> tabs update by themselves.</li>
+          <li>Describe the part above (photos are optional) and click <b>Send to Claude</b>.</li>
+          <li>Once per chat, tell Claude <b>“listen to Fusion”</b> (or pick the <i>Listen to Fusion</i> prompt). Claude picks up everything you send from here.</li>
+          <li>Claude builds the part, reads the print checks and fixes problems by itself. The <b>Part</b> and <b>Print</b> tabs update live.</li>
         </ol>
-        <label class="check"><input type="checkbox" id="useSelection"> Use the model I selected in Fusion as a reference</label>
-        <button class="btn primary big" id="copyRequestBtn">
-          <svg viewBox="0 0 24 24" class="ico"><path d="M8 8V5a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-3M5 8h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
-          Copy request for Claude
+        <label class="checkline"><input type="checkbox" id="useSelection"> Use the model I selected in Fusion as a reference</label>
+        <button class="btn primary big" id="sendRequestBtn">
+          <svg viewBox="0 0 24 24" class="ico"><path d="M4 12 20 4l-6 16-3-7-7-1Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+          Send to Claude
         </button>
+        <div class="btn-row">
+          <button class="btn ghost small" id="copyListenBtn">Copy “listen to Fusion”</button>
+          <button class="btn ghost small" id="copyRequestBtn">Copy request instead</button>
+        </div>
+        <ul class="requests" id="requestList"></ul>
         <button class="linkish" id="appSetupLink">Not set up yet? Connect the Claude app in Settings</button>
       </div>
 
@@ -154,7 +159,8 @@
           <textarea id="refine" rows="3" placeholder="Make it 10 mm taller and add a slot for a USB-C cable on the back…"></textarea>
           <div class="chips" id="refineChips"></div>
           <button class="btn primary api-only" id="refineBtn">Apply change with AI</button>
-          <button class="btn primary app-only" id="copyRefineBtn">Copy change for Claude</button>
+          <button class="btn primary app-only" id="sendRefineBtn">Send change to Claude</button>
+          <button class="linkish app-only" id="copyRefineBtn">Copy change instead</button>
         </div>
 
         <details class="card">
@@ -168,7 +174,8 @@
     <section class="view" id="view-print">
       <div class="empty" id="printEmpty">
         <div class="empty-art">◇</div>
-        <p>Printability checks appear after a part is built.</p>
+        <p>Printability checks appear after a part is built. Every body is checked as its own part.</p>
+        <button class="btn ghost" id="checkAllBtn">Check all bodies in this design</button>
       </div>
       <div id="printBody" class="hidden">
         <div class="card score-card">
@@ -180,10 +187,32 @@
         </div>
 
         <div class="card">
-          <span class="label">Checks</span>
+          <div class="row-between">
+            <span class="label">Check</span>
+            <span class="hint" id="scopeHint"></span>
+          </div>
+          <div class="seg" id="scope">
+            <button data-value="current_part" class="on">This part</button>
+            <button data-value="all_bodies">All bodies</button>
+            <button data-value="selection">Selection</button>
+          </div>
+          <button class="btn ghost" id="recheckBtn">Run print check</button>
+        </div>
+
+        <div class="card">
+          <div class="row-between">
+            <span class="label">Parts</span>
+            <span class="hint" id="partsHint"></span>
+          </div>
+          <div class="parts" id="parts"></div>
+        </div>
+
+        <div class="card" id="otherChecksCard">
+          <span class="label">Design checks</span>
           <ul class="checks" id="checks"></ul>
           <button class="btn primary api-only" id="fixBtn">Fix issues with AI</button>
-          <button class="btn primary app-only" id="copyFixBtn">Copy fixes for Claude</button>
+          <button class="btn primary app-only" id="sendFixBtn">Send fixes to Claude</button>
+          <button class="linkish app-only" id="copyFixBtn">Copy fixes instead</button>
         </div>
 
         <div class="card">

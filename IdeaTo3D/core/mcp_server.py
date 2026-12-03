@@ -13,6 +13,8 @@ import json
 import os
 import secrets
 import threading
+import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import prompts
@@ -30,9 +32,22 @@ INSTRUCTIONS = (
     "To design a part: 1) call get_design_rules once to learn the feature-plan format, the "
     "product design rules, the 3D-printing rules and the user's printer profile; "
     "2) call build_part with a complete parametric feature plan; 3) read the printability report it "
-    "returns and call capture_view to look at the result; 4) fix problems with set_parameters for "
-    "dimension changes or with build_part again for structural changes; 5) export_part when the user "
-    "is happy. Use get_reference_from_selection when the user refers to a model they selected in Fusion."
+    "returns (checks are per part: every solid body is checked on its own) and call capture_view to look at the result; "
+    "4) do not stop at a failing report and do not ask the user to copy anything: fix every failed check yourself "
+    "right away, with set_parameters for dimension changes or build_part again for structural changes, and repeat "
+    "until every printable part passes or you have tried 3 times; 5) export_part when the user is happy. "
+    "The user can also type requests in the Fusion panel and press 'Send to Claude'. Check get_pending_requests at "
+    "the start and after finishing work; when the user asks you to listen to Fusion, loop on wait_for_request, do "
+    "each request, then call complete_request with a one-line summary. "
+    "Use get_reference_from_selection when the user refers to a model they selected in Fusion."
+)
+
+LISTEN_PROMPT = (
+    "Listen to the Idea to 3D panel in Fusion. Call get_design_rules once. Then repeat: call wait_for_request; "
+    "when it returns a request, do it completely (build or change the part, read the per-part printability report, "
+    "fix failed checks yourself, look at it with capture_view), then call complete_request with its id and a short "
+    "summary, and call wait_for_request again. If wait_for_request returns no request, just call it again. "
+    "Keep going until I say stop."
 )
 
 PLAN_DOC = """# Feature plan format
@@ -82,8 +97,8 @@ def tool_definitions():
         },
         {
             "name": "check_printability",
-            "description": "Re-run the 3D-printing checks on the current part (overhangs, bed contact, build volume, orientation, walls, holes) and return the report.",
-            "inputSchema": obj({}, []),
+            "description": "Re-run the 3D-printing checks (overhangs, bed contact, build volume, orientation, walls, holes) on each part separately. scope: current_part (the AI part, default) | all_bodies (every visible body in the design) | selection (bodies or components selected in Fusion). Bodies named REF... are treated as reference geometry and not checked.",
+            "inputSchema": obj({"scope": {"type": "string", "enum": ["current_part", "all_bodies", "selection"]}}, []),
             "annotations": {"readOnlyHint": True},
         },
         {
@@ -104,7 +119,114 @@ def tool_definitions():
             "inputSchema": obj({"format": {"type": "string", "enum": ["stl", "3mf", "step"]},
                                 "folder": {"type": "string"}}, ["format"]),
         },
+        {
+            "name": "get_pending_requests",
+            "description": "Return requests the user sent from the Fusion panel with 'Send to Claude' (new designs, changes, fix requests with the failing checks, photos) that you have not picked up yet. Picking them up marks them as 'Claude is working' in the panel.",
+            "inputSchema": obj({}, []),
+        },
+        {
+            "name": "wait_for_request",
+            "description": "Wait up to timeout_s seconds (default 45, max 50) for the user to send a request from the Fusion panel and return it. Returns {request: null} if none arrived; call it again to keep listening.",
+            "inputSchema": obj({"timeout_s": {"type": "integer", "minimum": 1, "maximum": 50}}, []),
+            "annotations": {"readOnlyHint": True},
+        },
+        {
+            "name": "complete_request",
+            "description": "Tell the Fusion panel that you finished a request it sent, with a one-line summary of what you did.",
+            "inputSchema": obj({"id": {"type": "string"}, "summary": {"type": "string"}}, ["id", "summary"]),
+        },
     ]
+
+
+def prompt_definitions():
+    return [{"name": "listen", "title": "Listen to Fusion",
+             "description": "Keep picking up and doing the requests sent from the Idea to 3D panel in Fusion."}]
+
+
+# ------------------------------------------------------------ request queue
+class RequestQueue:
+    """Requests typed in the Fusion panel, waiting for Claude. Thread-safe."""
+
+    def __init__(self, on_change=None):
+        self._cond = threading.Condition()
+        self._items = []
+        self.on_change = on_change or (lambda: None)
+
+    def add(self, kind, text, images=None, context=None):
+        item = {"id": uuid.uuid4().hex[:8], "kind": kind, "text": text or "", "images": list(images or []),
+                "context": context, "status": "pending", "created": time.time(), "summary": ""}
+        with self._cond:
+            self._items.append(item)
+            del self._items[:-20]
+            self._cond.notify_all()
+        self.on_change()
+        return item
+
+    def _take(self):
+        taken = [i for i in self._items if i["status"] == "pending"]
+        for i in taken:
+            i["status"] = "working"
+        return taken
+
+    def take(self):
+        with self._cond:
+            taken = self._take()
+        if taken:
+            self.on_change()
+        return taken
+
+    def wait(self, timeout):
+        deadline = time.time() + timeout
+        with self._cond:
+            while True:
+                taken = self._take()
+                left = deadline - time.time()
+                if taken or left <= 0:
+                    break
+                self._cond.wait(left)
+        if taken:
+            self.on_change()
+        return taken
+
+    def complete(self, rid, summary):
+        with self._cond:
+            item = next((i for i in self._items if i["id"] == rid), None)
+            if item:
+                item["status"] = "done"
+                item["summary"] = summary or ""
+        if item:
+            self.on_change()
+        return item
+
+    def cancel(self, rid):
+        with self._cond:
+            before = len(self._items)
+            self._items = [i for i in self._items if not (i["id"] == rid and i["status"] == "pending")]
+            removed = len(self._items) != before
+        if removed:
+            self.on_change()
+        return removed
+
+    def public(self):
+        with self._cond:
+            return [dict({k: i[k] for k in ("id", "kind", "text", "status", "summary", "created")}, images=len(i["images"]))
+                    for i in self._items][::-1]
+
+
+def requests_result(items):
+    """MCP tool result for picked-up requests (text plus any photos)."""
+    if not items:
+        return text_result({"request": None, "message": "No request from the Fusion panel yet."})
+    content = []
+    for item in items:
+        body = {"id": item["id"], "kind": item["kind"], "request": item["text"]}
+        if item.get("context"):
+            body["context"] = item["context"]
+        body["next"] = "Do this now, then call complete_request with id {}.".format(item["id"])
+        content.append({"type": "text", "text": json.dumps(body, indent=1, default=str)})
+        for img in item["images"]:
+            content.append({"type": "image", "data": img.get("data", ""), "mimeType": img.get("media_type", "image/png")})
+    return {"content": content, "isError": False}
 
 
 def design_rules_text(profile):
@@ -145,17 +267,32 @@ def save_config(cfg):
 def write_tools_cache():
     os.makedirs(CONFIG_DIR, exist_ok=True)
     with open(TOOLS_CACHE, "w", encoding="utf-8") as fh:
-        json.dump({"tools": tool_definitions(), "instructions": INSTRUCTIONS}, fh)
+        json.dump({"tools": tool_definitions(), "prompts": prompt_definitions(), "instructions": INSTRUCTIONS}, fh)
 
 
 # ---------------------------------------------------------------- protocol
 class Protocol:
     """JSON-RPC handling. executor(name, arguments) -> MCP tool result dict."""
 
-    def __init__(self, executor, version="0.0.0", on_activity=None):
+    LOCAL_TOOLS = ("get_pending_requests", "wait_for_request", "complete_request")
+
+    def __init__(self, executor, version="0.0.0", on_activity=None, queue=None):
         self.executor = executor
         self.version = version
         self.on_activity = on_activity or (lambda event: None)
+        self.queue = queue if queue is not None else RequestQueue()
+
+    def _local_tool(self, name, args):
+        """Queue tools run on the HTTP thread so waiting never blocks Fusion."""
+        if name == "get_pending_requests":
+            return requests_result(self.queue.take())
+        if name == "wait_for_request":
+            timeout = max(1, min(50, int(args.get("timeout_s") or 45)))
+            return requests_result(self.queue.wait(timeout))
+        item = self.queue.complete(str(args.get("id", "")), str(args.get("summary", "")))
+        if not item:
+            return text_result("No request with id {}.".format(args.get("id")), is_error=True)
+        return text_result({"ok": True, "message": "Marked as done in the Fusion panel."})
 
     def handle(self, msg):
         """Return a response dict, or None for notifications."""
@@ -176,7 +313,7 @@ class Protocol:
                 self.on_activity({"type": "initialize", "client": client})
                 return _result(mid, {
                     "protocolVersion": version,
-                    "capabilities": {"tools": {"listChanged": False}},
+                    "capabilities": {"tools": {"listChanged": False}, "prompts": {"listChanged": False}},
                     "serverInfo": {"name": SERVER_NAME, "title": "Idea to 3D (Fusion)", "version": self.version},
                     "instructions": INSTRUCTIONS,
                 })
@@ -190,12 +327,20 @@ class Protocol:
                     return _error(mid, -32602, "Unknown tool: {}".format(name))
                 self.on_activity({"type": "call", "tool": name})
                 try:
-                    result = self.executor(name, params.get("arguments") or {})
+                    args = params.get("arguments") or {}
+                    result = self._local_tool(name, args) if name in self.LOCAL_TOOLS else self.executor(name, args)
                 except Exception as exc:  # tool errors are reported to the model, not as protocol errors
                     result = text_result("Error: {}".format(exc), is_error=True)
                 return _result(mid, result)
-            if method in ("resources/list", "prompts/list"):
-                return _result(mid, {method.split("/")[0]: []})
+            if method == "prompts/list":
+                return _result(mid, {"prompts": prompt_definitions()})
+            if method == "prompts/get":
+                if params.get("name") != "listen":
+                    return _error(mid, -32602, "Unknown prompt: {}".format(params.get("name")))
+                return _result(mid, {"description": "Listen to Fusion", "messages": [
+                    {"role": "user", "content": {"type": "text", "text": LISTEN_PROMPT}}]})
+            if method == "resources/list":
+                return _result(mid, {"resources": []})
             return _error(mid, -32601, "Method not found: {}".format(method))
         except Exception as exc:
             return _error(mid, -32603, str(exc))

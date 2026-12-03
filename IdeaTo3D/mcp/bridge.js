@@ -44,12 +44,14 @@ function offline(msg) {
   switch (msg.method) {
     case "initialize":
       return ok({ protocolVersion: (msg.params || {}).protocolVersion || "2025-06-18",
-                  capabilities: { tools: { listChanged: false } },
+                  capabilities: { tools: { listChanged: false }, prompts: { listChanged: false } },
                   serverInfo: { name: "idea-to-3d-fusion", version: "bridge" },
                   instructions: cache.instructions || OFFLINE });
     case "ping": return ok({});
     case "tools/list": return ok({ tools: cache.tools || [] });
     case "tools/call": return ok({ content: [{ type: "text", text: OFFLINE }], isError: true });
+    case "prompts/list": return ok({ prompts: cache.prompts || [] });
+    case "resources/list": return ok({ resources: [] });
     default: return { jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: OFFLINE } };
   }
 }

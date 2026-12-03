@@ -64,6 +64,7 @@
     if (action === "update") return showUpdate(data);
     if (action === "update_check") return showUpdateCheck(data);
     if (action === "mcp") return showMcp(data);
+    if (action === "queue") return showQueue(data.items || []);
   }
 
   // ------------------------------------------------------------------- tabs
@@ -211,8 +212,8 @@
     state.report = r;
     setStatus({ busy: false });
     const plan = r.plan || {};
-    $("#partEmpty").classList.add("hidden");
-    $("#partBody").classList.remove("hidden");
+    $("#partEmpty").classList.toggle("hidden", !r.plan);
+    $("#partBody").classList.toggle("hidden", !r.plan);
     $("#printEmpty").classList.add("hidden");
     $("#printBody").classList.remove("hidden");
 
@@ -220,9 +221,10 @@
     $("#partSummary").textContent = plan.summary || "";
 
     const st = r.stats || {};
-    const size = st.size_mm || [];
+    const printable = (r.parts || []).filter((p) => !p.reference);
+    const size = st.size_mm || (printable.length === 1 ? (printable[0].stats || {}).size_mm || [] : []);
     const stats = [
-      [size.length ? size.map((v) => fmt(v)).join("×") : "–", "size mm"],
+      size.length ? [size.map((v) => fmt(v)).join("×"), "size mm"] : [String(printable.length), printable.length === 1 ? "part" : "parts"],
       [st.volume_mm3 ? fmt(st.volume_mm3 / 1000, 1) + " cm³" : "–", "volume"],
       [st.mass_g ? fmt(st.mass_g, 0) + " g" : "–", "≈ solid mass"],
     ];
@@ -251,7 +253,11 @@
     al.innerHTML = "";
     (plan.assumptions || []).forEach((a) => al.appendChild(el("li", "", a)));
 
-    renderChecks($("#checks"), r.checks || []);
+    const designChecks = (r.checks || []).filter((c) => !/^Part: /.test(c.rule));
+    renderChecks($("#checks"), designChecks);
+    $("#checks").classList.toggle("hidden", !designChecks.length);
+    renderParts(r.parts || []);
+    setScope(r.scope || "current_part", true);
     renderChecks($("#selfReview"), plan.self_review || []);
 
     const score = r.score === undefined ? 0 : r.score;
@@ -265,6 +271,10 @@
     $("#scoreTitle").textContent = score >= 85 ? "Ready to print" : score >= 60 ? "Printable with care" : "Needs changes";
     $("#scoreHint").textContent = fails + " failed · " + warns + " warnings" + (st.best_orientation ? " · best orientation: " + st.best_orientation : "");
     $("#fixBtn").classList.toggle("hidden", !fails && !warns && !failed);
+    $("#sendFixBtn").classList.toggle("hidden", !fails && !warns && !failed);
+    $("#copyFixBtn").classList.toggle("hidden", !fails && !warns && !failed);
+    $("#otherChecksCard").classList.toggle("hidden", !designChecks.length && !fails && !warns);
+    $("#otherChecksCard .label").textContent = designChecks.length ? "Design checks" : "Fix the problems";
 
     const ps = plan.print_settings || {};
     const kv = $("#printSettings");
@@ -276,8 +286,59 @@
     setBadge("#partBadge", failed ? failed + "!" : (r.parameters || []).length, failed ? "fail" : "");
     setBadge("#printBadge", score, score >= 85 ? "ok" : score >= 60 ? "warn" : "fail");
     if (r.info && r.info.model) $("#modelLabel").textContent = "Built with " + r.info.model;
-    showTab("part");
+    if (state.checking || !r.plan || (r.scope && r.scope !== "current_part")) showTab("print");
+    else if (!document.querySelector("#view-print.active")) showTab("part");
+    state.checking = false;
   }
+
+  function renderParts(parts) {
+    const box = $("#parts");
+    box.innerHTML = "";
+    const order = { fail: 0, warn: 1, pass: 2, skip: 3 };
+    const sorted = parts.slice().sort((a, b) => (order[a.status] - order[b.status]) || a.name.localeCompare(b.name));
+    sorted.forEach((p) => {
+      const d = el("details", "part " + p.status);
+      const sum = el("summary");
+      const name = el("div", "pname");
+      const sz = (p.stats || {}).size_mm;
+      const sub = p.reference ? "Reference body · not checked"
+        : [p.status === "pass" ? "Ready to print" : p.status === "warn" ? "Printable with care" : "Needs changes",
+           sz ? sz.map((v) => fmt(v)).join(" × ") + " mm" : "",
+           (p.stats || {}).mass_g ? "≈ " + fmt(p.stats.mass_g) + " g" : ""].filter(Boolean).join(" · ");
+      name.append(el("b", "", p.name), el("span", "", sub));
+      sum.append(el("span", "pscore", p.reference ? "REF" : String(p.score)), name, el("span", "pchev", p.reference ? "" : "›"));
+      d.appendChild(sum);
+      if (!p.reference) {
+        const ul = el("ul", "checks");
+        renderChecks(ul, p.checks || []);
+        d.appendChild(ul);
+        if (p.status !== "pass" || parts.length === 1) d.open = true;
+      }
+      box.appendChild(d);
+    });
+    if (!parts.length) box.appendChild(el("p", "hint", "No solid bodies found."));
+    const nPrint = parts.filter((p) => !p.reference).length;
+    const nFail = parts.filter((p) => p.status === "fail").length;
+    $("#partsHint").textContent = nPrint + (nPrint === 1 ? " part" : " parts") + (nFail ? " · " + nFail + " need changes" : "") +
+      (parts.length > nPrint ? " · " + (parts.length - nPrint) + " reference" : "");
+  }
+
+  // ------------------------------------------------------- per-part checking
+  state.scope = "current_part";
+  const SCOPE_HINT = { current_part: "the part Claude built", all_bodies: "every visible body in the design", selection: "bodies you selected in Fusion" };
+  function setScope(scope, quiet) {
+    state.scope = scope;
+    $$("#scope button").forEach((b) => b.classList.toggle("on", b.dataset.value === scope));
+    $("#scopeHint").textContent = "Each body is checked on its own · " + SCOPE_HINT[scope];
+    if (!quiet) runCheck();
+  }
+  function runCheck(scope) {
+    state.checking = true;
+    call("analyze", { scope: scope || state.scope }).catch((e) => { state.checking = false; toast(e.message, "error"); });
+  }
+  $$("#scope button").forEach((b) => b.addEventListener("click", () => setScope(b.dataset.value)));
+  $("#recheckBtn").addEventListener("click", () => runCheck());
+  $("#checkAllBtn").addEventListener("click", () => { setScope("all_bodies", true); runCheck("all_bodies"); });
 
   function setBadge(id, text, kind) {
     const b = $(id);
@@ -550,11 +611,51 @@
       document.body.removeChild(ta);
       if (ok) done(); else toast("Could not copy. Select the text and copy it by hand.", "error");
     };
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, fallback);
-      else fallback();
-    } catch (e) { fallback(); }
+    const browser = () => {
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, fallback);
+        else fallback();
+      } catch (e) { fallback(); }
+    };
+    // Fusion's webview on macOS has no clipboard access, so the add-in copies it in Python first.
+    if (state.demo) return browser();
+    call("copy_text", { text }).then((r) => (r && r.ok ? done() : browser())).catch(browser);
   }
+
+  // --------------------------------------------------------- send to Claude
+  const KIND_LABEL = { design: "New design", change: "Change", fix: "Fix print checks" };
+  const STATE_LABEL = { pending: "Waiting for Claude", working: "Claude is working", done: "Done" };
+  function showQueue(items) {
+    state.queue = items;
+    const ul = $("#requestList");
+    ul.innerHTML = "";
+    items.slice(0, 5).forEach((it) => {
+      const li = el("li", "req " + it.status);
+      const body = el("div", "rtext");
+      body.append(el("b", "", KIND_LABEL[it.kind] + (it.text ? ": " + it.text : "")));
+      const sub = it.status === "done" ? it.summary || "Finished." :
+        it.status === "pending" ? (state.mcp && state.mcp.client ? "Claude will pick this up on its next check." :
+          "Open Claude and say “listen to Fusion”.") : "Building and checking in Fusion…";
+      body.append(el("p", "", sub + (it.images ? " · " + it.images + " photo" + (it.images > 1 ? "s" : "") : "")));
+      li.append(el("span", "rstate", STATE_LABEL[it.status] || it.status), body);
+      if (it.status === "pending") {
+        const x = el("button", "icon-btn", "✕");
+        x.title = "Cancel request";
+        x.addEventListener("click", () => call("cancel_request", { id: it.id }).then((r) => showQueue(r.queue || [])));
+        li.appendChild(x);
+      } else li.appendChild(el("span"));
+      ul.appendChild(li);
+    });
+  }
+  function sendToClaude(kind, text, images) {
+    return call("send_to_claude", { kind, text, images: images || [] }).then((r) => {
+      showQueue(r.queue || []);
+      const live = r.running && r.connected;
+      toast(live ? "Sent. Claude picks it up while it is listening." : "Queued. In Claude, say “listen to Fusion” to start.", "success");
+      return r;
+    }).catch((e) => { toast(e.message, "error"); throw e; });
+  }
+  const LISTEN_TEXT = "Listen to Fusion: use the Idea to 3D tools, call wait_for_request in a loop and do every request I send from the Fusion panel. Fix failed print checks yourself and call complete_request when each one is done.";
 
   function showMcp(m) {
     if (!m) return;
@@ -590,6 +691,19 @@
     lines.push("", "Printer: " + printer + ". Check the printability report and fix any failed checks before you finish.");
     return lines.join("\n");
   }
+  $("#sendRequestBtn").addEventListener("click", () => {
+    let text = $("#prompt").value.trim();
+    if ($("#useSelection").checked) text += (text ? "\n\n" : "") + "Use the model I have selected in Fusion as the reference (get_reference_from_selection).";
+    sendToClaude("design", text, state.images.map(({ media_type, data }) => ({ media_type, data })))
+      .then(() => { state.images = []; renderThumbs(); }).catch(() => {});
+  });
+  $("#copyListenBtn").addEventListener("click", () => copyText(LISTEN_TEXT, "Copied"));
+  $("#sendRefineBtn").addEventListener("click", () => {
+    const change = $("#refine").value.trim();
+    if (!change) return toast("Describe the change first.", "error");
+    sendToClaude("change", change).then(() => { $("#refine").value = ""; }).catch(() => {});
+  });
+  $("#sendFixBtn").addEventListener("click", () => sendToClaude("fix", "").catch(() => {}));
   $("#copyRequestBtn").addEventListener("click", () => {
     if (!$("#prompt").value.trim()) toast("Tip: describe the part first. Copying a template anyway.", "");
     copyText(requestText(), "Request copied");
@@ -602,7 +716,10 @@
       "\nUse set_parameters for simple dimension changes, otherwise rebuild with build_part, keeping parameter names stable.", "Change copied");
   });
   $("#copyFixBtn").addEventListener("click", () => {
-    const issues = ((state.report || {}).checks || []).filter((c) => c.status !== "pass");
+    const issues = [];
+    ((state.report || {}).checks || []).filter((c) => c.status !== "pass" && !/^Part: /.test(c.rule)).forEach((c) => issues.push(c));
+    ((state.report || {}).parts || []).forEach((p) => (p.checks || []).filter((c) => c.status !== "pass")
+      .forEach((c) => issues.push({ status: c.status, rule: p.name + " · " + c.rule, detail: c.detail })));
     const failed = ((state.report || {}).features || []).filter((f) => f.status === "error");
     const lines = ["In Fusion, fix these problems of the current part with the Idea to 3D tools, then check printability again:"];
     issues.forEach((c) => lines.push("- [" + c.status + "] " + c.rule + ": " + c.detail));
@@ -619,7 +736,7 @@
   $("#copyCcBtn").addEventListener("click", () => copyText($("#ccCmd").textContent, "Command copied"));
   $("#copySnippetBtn").addEventListener("click", () => copyText($("#desktopSnippet").textContent, "Config copied"));
   $("#mcpEnabled").addEventListener("change", () => call("mcp_enable", { enabled: $("#mcpEnabled").checked }).then((r) => showMcp(r.mcp)).catch((e) => toast(e.message, "error")));
-  setInterval(() => { if (state.engine === "claude_app" && !document.hidden) call("mcp_info").then((r) => showMcp(r.mcp)).catch(() => {}); }, 5000);
+  setInterval(() => { if (state.engine === "claude_app" && !document.hidden) call("mcp_info").then((r) => { showMcp(r.mcp); showQueue(r.mcp.queue || []); }).catch(() => {}); }, 5000);
 
   // -------------------------------------------------------------------- init
   function init(res) {
@@ -636,6 +753,7 @@
     if (res.report) showResult(res.report);
     setEngine((res.settings || {}).engine);
     showMcp(res.mcp);
+    showQueue((res.mcp || {}).queue || []);
     if (state.engine === "api" && (!res.settings || !res.settings.has_key || !res.sdk)) showTab("settings");
     else if (state.engine === "claude_app" && res.mcp && !res.mcp.client && !res.report) showTab("settings");
     else if (!res.report) showTab("design");
@@ -665,7 +783,7 @@
     init() {
       $("#modelLabel").textContent = "Demo mode · open in Fusion to build parts";
       return Promise.resolve({
-        settings: this.settings, sdk: false, reference: null, report: null, version: "0.4.0",
+        settings: this.settings, sdk: false, reference: null, report: null, version: "0.5.0",
         mcp: this.mcp,
         printers: {
           bambu_x1: { label: "Bambu Lab X1 / P1 / A1", volume: [256, 256, 256] },
@@ -677,6 +795,7 @@
         models: [["claude-opus-5-5", "Opus 5.5 · best"], ["claude-sonnet-5-5", "Sonnet 5.5 · faster"]],
       });
     },
+    queue: [],
     mcp: { enabled: true, running: true, port: 7811, error: null, client: null, last_tool: null,
            claude_code: 'claude mcp add --transport http --scope user fusion http://127.0.0.1:7811/mcp --header "Authorization: Bearer demo-token"',
            desktop_snippet: JSON.stringify({ mcpServers: { fusion: { command: "/usr/bin/python3", args: ["/Users/you/…/IdeaTo3D/mcp/bridge.py"] } } }, null, 2) },
@@ -700,6 +819,18 @@
         return Promise.resolve({ ok: true });
       }
       if (action === "set_param") return Promise.resolve({ ok: true });
+      if (action === "send_to_claude") {
+        const item = { id: String(Date.now()), kind: data.kind, text: data.text || (data.kind === "fix" ? "" : ""), status: "pending", summary: "", images: (data.images || []).length };
+        this.queue.unshift(item);
+        setTimeout(() => { item.status = "working"; this.mcp.client = "claude-ai"; showMcp(this.mcp); showQueue(this.queue); }, 1200);
+        setTimeout(() => { item.status = "done"; item.summary = "Built Phone Stand: 1 part, all checks pass."; showQueue(this.queue); showResult(DEMO_REPORT); }, 3600);
+        return Promise.resolve({ ok: true, id: item.id, queue: this.queue, connected: true, running: true });
+      }
+      if (action === "cancel_request") { this.queue = this.queue.filter((q) => q.id !== data.id); return Promise.resolve({ queue: this.queue }); }
+      if (action === "analyze") {
+        setTimeout(() => showResult(data.scope === "all_bodies" ? DEMO_ASSEMBLY : DEMO_REPORT), 500);
+        return Promise.resolve({});
+      }
       if (action === "cancel") return Promise.resolve({ ok: true });
       if (action.startsWith("reference")) return Promise.reject(new Error("Open the palette inside Fusion to use reference models."));
       if (action === "export") return Promise.reject(new Error("Export works inside Fusion."));
@@ -758,15 +889,22 @@
     ],
     checks: [
       { rule: "Timeline", status: "pass", detail: "All 6 features built and are editable in the timeline." },
-      { rule: "Build volume", status: "pass", detail: "Part is 80.0 × 90.0 × 95.0 mm; printer fits 256 × 256 × 256 mm." },
-      { rule: "Overhangs", status: "pass", detail: "No surface steeper than 45° from vertical." },
-      { rule: "Bed contact", status: "pass", detail: "7012 mm² flat contact with the bed." },
-      { rule: "Orientation", status: "pass", detail: "The modeled orientation is the best of the six flat orientations." },
       { rule: "Small holes", status: "warn", detail: "Cable slot corners are sharp; a 1 mm fillet would reduce stress." },
       { rule: "Parameter math", status: "pass", detail: "All 12 parameters evaluate." },
+      { rule: "Part: Phone Stand", status: "pass", detail: "Prints as is (80 × 90 × 95 mm)." },
+    ],
+    scope: "current_part",
+    parts: [
+      { name: "Phone Stand", status: "pass", score: 100, reference: false, stats: { size_mm: [80, 90, 95], volume_mm3: 61200, mass_g: 76 },
+        checks: [
+          { rule: "Build volume", status: "pass", detail: "Part is 80.0 × 90.0 × 95.0 mm; printer fits 256 × 256 × 256 mm." },
+          { rule: "Overhangs", status: "pass", detail: "No surface steeper than 45° from vertical." },
+          { rule: "Bed contact", status: "pass", detail: "7012 mm² flat contact with the bed." },
+          { rule: "Orientation", status: "pass", detail: "The modeled orientation is the best of the six flat orientations." },
+        ] },
     ],
     score: 92,
-    stats: { size_mm: [80, 90, 95], volume_mm3: 61200, mass_g: 76, best_orientation: "as modeled" },
+    stats: { parts: 1, volume_mm3: 61200, mass_g: 76 },
     parameters: [
       { name: "base_w", expression: "80 mm", value: "80.00 mm", comment: "Width of the stand" },
       { name: "base_d", expression: "90 mm", value: "90.00 mm", comment: "Depth of the base" },
@@ -779,5 +917,26 @@
       { name: "edge_r", expression: "3 mm", value: "3.00 mm", comment: "Hand-contact fillet radius" },
     ],
     info: { model: "claude-opus-5-5" },
+  };
+
+  const DEMO_ASSEMBLY = {
+    plan: DEMO_REPORT.plan, features: [], scope: "all_bodies", score: 67, parameters: DEMO_REPORT.parameters, info: DEMO_REPORT.info,
+    stats: { parts: 2, reference_parts: 2, volume_mm3: 412000, mass_g: 511 },
+    checks: [
+      { rule: "Part: Lamp body", status: "pass", detail: "Prints as is (140 × 140 × 230 mm)." },
+      { rule: "Part: Lamp shade", status: "warn", detail: "Overhangs: 420 mm² overhangs more than 45°." },
+    ],
+    parts: [
+      { name: "Lamp body", status: "pass", score: 100, stats: { size_mm: [140, 140, 230], mass_g: 312 }, checks: [
+        { rule: "Build volume", status: "pass", detail: "Part is 140.0 × 140.0 × 230.0 mm; printer fits 256 × 256 × 256 mm." },
+        { rule: "Overhangs", status: "pass", detail: "No surface steeper than 45° from vertical." },
+        { rule: "Bed contact", status: "pass", detail: "11250 mm² flat contact with the bed." }] },
+      { name: "Lamp shade", status: "warn", score: 67, stats: { size_mm: [200, 200, 150], mass_g: 199 }, checks: [
+        { rule: "Build volume", status: "pass", detail: "Part is 200.0 × 200.0 × 150.0 mm; printer fits 256 × 256 × 256 mm." },
+        { rule: "Overhangs", status: "warn", detail: "420 mm² (2.1% of surface) overhangs more than 45°, worst 60°." },
+        { rule: "Orientation", status: "warn", detail: "Printing it upside down reduces overhangs from 420 to 0 mm²." }] },
+      { name: "REF socket", status: "skip", reference: true, score: null, stats: {}, checks: [] },
+      { name: "REF bulb", status: "skip", reference: true, score: null, stats: {}, checks: [] },
+    ],
   };
 })();

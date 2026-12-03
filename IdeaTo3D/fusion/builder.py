@@ -94,12 +94,16 @@ class PlanBuilder:
             else:
                 ups.add(name, _vi(expr), unit, p.get("comment", ""))
 
-    def _mm(self, expr):
-        """Evaluate an expression to millimetres via Fusion (handles parameters)."""
+    def _cm(self, expr):
+        """Evaluate an expression via Fusion (handles parameters).
+
+        evaluateExpression returns Fusion's internal unit (cm); "mm" only sets
+        the unit used for bare numbers in the expression.
+        """
         return self.um.evaluateExpression(str(expr), "mm")
 
-    def _cm(self, expr):
-        return self._mm(expr) / 10.0
+    def _mm(self, expr):
+        return self._cm(expr) * 10.0
 
     # --------------------------------------------------------------- bodies
     def _body(self, target):

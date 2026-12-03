@@ -67,7 +67,7 @@ def offline(msg):
     ok = lambda result: {"jsonrpc": "2.0", "id": msg["id"], "result": result}
     if method == "initialize":
         return ok({"protocolVersion": (msg.get("params") or {}).get("protocolVersion", "2025-06-18"),
-                   "capabilities": {"tools": {"listChanged": False}},
+                   "capabilities": {"tools": {"listChanged": False}, "prompts": {"listChanged": False}},
                    "serverInfo": {"name": "idea-to-3d-fusion", "version": "bridge"},
                    "instructions": cache.get("instructions") or OFFLINE})
     if method == "ping":
@@ -76,6 +76,10 @@ def offline(msg):
         return ok({"tools": cache.get("tools") or []})
     if method == "tools/call":
         return ok({"content": [{"type": "text", "text": OFFLINE}], "isError": True})
+    if method == "prompts/list":
+        return ok({"prompts": cache.get("prompts") or []})
+    if method == "resources/list":
+        return ok({"resources": []})
     return {"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": OFFLINE}}
 
 

@@ -70,7 +70,9 @@ claude mcp add --transport http --scope user fusion http://127.0.0.1:7811/mcp --
 
 **Manual Claude Desktop setup.** This needs Python 3. Paste the snippet from **Settings → Manual setup** into **Claude Desktop → Settings → Developer → Edit Config** and restart Claude Desktop. The snippet runs `IdeaTo3D/mcp/bridge.py`.
 
-**Designing.** Write your idea in the **Design** tab and click **Copy request for Claude**, then paste it into Claude (attach photos there). Or just ask Claude: *"Design a wall hook for headphones in Fusion"*. Claude reads the design rules, builds the part, looks at it, checks printability and fixes issues. The panel's **Part** and **Print** tabs update live. **Copy change for Claude** and **Copy fixes for Claude** do the same for changes and failed checks.
+**Designing.** Write your idea in the **Design** tab (photos optional) and click **Send to Claude**. Once per chat, tell Claude *"listen to Fusion"* (or pick the **Listen to Fusion** prompt from the MCP menu). Claude then keeps picking up what you send from the panel with `wait_for_request`: new designs, **Send change to Claude** from the Part tab and **Send fixes to Claude** from the Print tab. It builds the part, reads the print report, fixes failed checks by itself and marks the request done in the panel. You can also just ask Claude directly: *"Design a wall hook for headphones in Fusion"*. The Copy buttons are still there as a fallback and now copy through the add-in, which works on macOS.
+
+**Per-part print checks.** Every solid body is checked as its own part (build volume, overhangs, bed contact, orientation, mass), and the Print tab shows one card per part. Bodies named `REF …` (or containing "reference") are treated as reference geometry and skipped. Choose **This part**, **All bodies** (everything visible in the design) or **Selection** to check other models too.
 
 | Tool | What Claude can do |
 |---|---|
